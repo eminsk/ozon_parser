@@ -144,7 +144,7 @@ MCP_TOOLS_SCHEMA: List[Dict[str, Any]] = [
     },
     {
         "name": "ozon_ai_providers",
-        "description": "List, inspect, health-check, or prompt Free (`g4f`/Ollama) and Paid AI providers.",
+        "description": "List, inspect, health-check, or prompt Free (`g4f`/Ollama) and Official/Paid (`OpenAI`/`Anthropic`/`Gemini`/`DeepSeek`/`Mistral`/`xAI`/custom) AI providers.",
         "inputSchema": {
             "type": "object",
             "properties": {
@@ -156,6 +156,8 @@ MCP_TOOLS_SCHEMA: List[Dict[str, Any]] = [
                 "provider": {"type": "string"},
                 "model": {"type": "string"},
                 "mode": {"type": "string", "default": "auto"},
+                "api_key": {"type": "string", "description": "Optional API key for OpenAI/Anthropic/Gemini/DeepSeek/custom API"},
+                "base_url": {"type": "string", "description": "Optional official or custom API base URL"},
                 "prompt": {"type": "string", "default": "Ответь одним словом: Работает"},
                 "timeout": {"type": "number", "default": 12.0},
             },
@@ -357,6 +359,7 @@ class OzonMCPServer:
                 fetch_g4f_provider_models,
                 find_ai_provider,
                 generate_completion,
+                get_g4f_version,
                 is_g4f_available,
                 list_ai_providers,
                 quick_scan_ai_providers,
@@ -373,6 +376,7 @@ class OzonMCPServer:
                 )
                 return {
                     "g4f_installed": is_g4f_available(),
+                    "g4f_version": get_g4f_version(),
                     "count": len(items),
                     "providers": [p.model_dump() for p in items],
                 }
@@ -391,18 +395,22 @@ class OzonMCPServer:
                     args.get("provider"),
                     mode=str(args.get("mode") or "auto"),
                     model=args.get("model"),
+                    api_key=args.get("api_key"),
+                    base_url=args.get("base_url"),
                     prompt=str(args.get("prompt") or "Ответь одним словом: Работает"),
                     timeout=float(args.get("timeout", 12.0)),
                 ).model_dump()
             if action == "quick_scan":
-                scanned = quick_scan_ai_providers(timeout=float(args.get("timeout", 6.0)))
-                return {"count": len(scanned), "results": [r.model_dump() for r in scanned]}
+                scanned = quick_scan_ai_providers(timeout=float(args.get("timeout", 12.0)))
+                return {"g4f_version": get_g4f_version(), "count": len(scanned), "results": [r.model_dump() for r in scanned]}
             if action == "chat":
                 return generate_completion(
                     str(args.get("prompt") or ""),
                     mode=args.get("mode"),
                     provider=args.get("provider"),
                     model=args.get("model"),
+                    api_key=args.get("api_key"),
+                    base_url=args.get("base_url"),
                     timeout=float(args.get("timeout", 25.0)),
                 ).model_dump()
             raise ValueError(f"Unknown ozon_ai_providers action: {action!r}")

@@ -6,13 +6,13 @@
   <b>Универсальный комплекс Ozon: Sync/Async SDK + Интерактивный Telegram-бот (`OzonTelegramBot`) + Автономный Windows .exe GUI + Composer API v2 + ИНН продавца + Ozon Карта + Трекер позиций + Умные отзывы + Бесплатный/Платный AI (`g4f` / Ollama / OpenAI / DeepSeek / OpenRouter) + 14 команд CLI + 9 инструментов MCP</b>
 </p>
 
-[![Релиз](https://img.shields.io/badge/релиз-v1.3.1-005BFF.svg?style=flat&logo=github)](https://github.com/eminsk/ozon_parser/releases/tag/v1.3.1)
+[![Релиз](https://img.shields.io/badge/релиз-v1.3.2-005BFF.svg?style=flat&logo=github)](https://github.com/eminsk/ozon_parser/releases/tag/v1.3.2)
 [![Документация](https://img.shields.io/badge/документация-RU_%2F_EN-0284c7.svg?style=flat)](https://eminsk.github.io/ozon-sdk-pro.html)
 [![Бесплатный тест прокси 3 часа](https://img.shields.io/badge/Прокси_без_VPN-Тест_3_часа_бесплатно-00C853?style=flat&logo=cloudflare&logoColor=white)](https://mobileproxy.rent/user.html?free&p=279117)
 [![PyPI](https://img.shields.io/pypi/v/ozon-sdk-pro.svg?style=flat&logo=pypi&color=005BFF)](https://pypi.org/project/ozon-sdk-pro/)
 [![Python](https://img.shields.io/badge/python-3.8%20--%203.16+%20%7C%20PyPy%20%7C%20No--GIL-3776AB.svg?style=flat&logo=python&logoColor=white)](https://www.python.org/)
 [![uv](https://img.shields.io/badge/uv-package%20manager-DE5FE9.svg?style=flat)](https://github.com/astral-sh/uv)
-[![Тесты](https://img.shields.io/badge/pytest-46%20passed%20%C3%97%2018%20runtimes-2ea44f.svg?style=flat&logo=pytest&logoColor=white)](https://github.com/eminsk/ozon_parser/tree/main/tests)
+[![Тесты](https://img.shields.io/badge/pytest-48%20passed%20%C3%97%2018%20runtimes-2ea44f.svg?style=flat&logo=pytest&logoColor=white)](https://github.com/eminsk/ozon_parser/tree/main/tests)
 [![Desktop GUI](https://img.shields.io/badge/Desktop%20GUI-Windows%20.exe%20%7C%207%20Вкладок%20%7C%20CustomTkinter-005BFF.svg?style=flat)](https://github.com/eminsk/ozon_parser#desktop-gui)
 [![MCP](https://img.shields.io/badge/MCP-9%20инструментов%20JSON--RPC%202.0-00C853.svg?style=flat)](https://github.com/eminsk/ozon_parser#mcp-server-for-ai-agents)
 [![Telegram Канал](https://img.shields.io/badge/Telegram_Канал-@avito__sdk__pro-26A5E4?style=flat&logo=telegram&logoColor=white)](https://t.me/avito_sdk_pro)
@@ -56,8 +56,8 @@
 2. **Умные отзывы + Бесплатные/Платные AI (`reviews.py`, `ai.py`):**
    - Постраничный сбор реальных отзывов покупателей (`webListReviews` + `webReviewProductScore` + `webAspects`): плюсы (`pros`), минусы (`cons`), текст, рейтинг `1★–5★`, фото, ответы продавцов.
    - **Оффлайн-анализ без ключей и интернета:** статистика оценок и частых плюсов/минусов.
-   - **Бесплатные модели без API-ключей (`ozon-sdk-pro[ai]`):** движок **`g4f`** (`Yqcloud`, `Airforce`, `LLM7`, `GLM`, `DeepInfra`, `Cerebras`, `Pollinations` и др.) с диагностикой ошибок (`Health Check`) и автоперебором живых провайдеров + локальный **Ollama** (`OLLAMA_BASE_URL`) и **LM Studio** (`LMSTUDIO_BASE_URL`).
-   - **Платные и гибридные API:** **OpenAI**, **DeepSeek**, **OpenRouter** (`:free` + платные), **ProxyAPI**, **Groq**, **Google Gemini** или любой OpenAI-совместимый `base_url`.
+   - **Бесплатные модели без API-ключей (`ozon-sdk-pro[ai]`):** движок **`g4f>=9.0.3`** (`Yqcloud`, `KiloCode`, `G4FSpace`, `Cloudflare`, `GLM`, `DeepInfra` и др.) с живым сканером моделей (`quick_scan_ai_providers` / кнопка `🔍 Скан g4f`), диагностикой (`Health Check`) и автоперебором рабочих провайдеров + локальный **Ollama** (`OLLAMA_BASE_URL`) и **LM Studio** (`LMSTUDIO_BASE_URL`).
+   - **Официальные и гибридные API:** **OpenAI**, **Anthropic Claude** (`/v1/messages`), **Google Gemini**, **DeepSeek**, **Mistral AI**, **xAI Grok**, **OpenRouter** (`:free` + платные), **Groq**, **ProxyAPI** или любой кастомный `base_url` + `api_key` + `model`.
 
 3. **Трекер цен, позиции в поиске, Excel и интерактивный Telegram-бот (`tracker.py`, `rank.py`, `export.py`, `telegram.py`):**
    - SQLite история цен (`ozon_latest_prices`, `ozon_price_history`) с учётом Ozon Карты и детектированием снижения цен (`price_drop`).
@@ -188,7 +188,7 @@ uv run python run_gui.py
 1. **🔍 Парсер:** смешанные цели (URL товаров, SKU, категории, магазины продавцов, поисковые запросы), фильтры по цене/скидке/рейтингу/ключам, поиск ИНН продавца, опция `[browser]` и цикл 24/7.
 2. **📦 Каталог товаров:** живые карточки с ценой, `💳 Ozon Карта`, бейджами падения цены (`📉`), продавцом + ИНН, *«Открыть на Ozon ↗»* и выгрузкой в **Excel `.xlsx`**, **✈ Excel → TG**, CSV и JSON.
 3. **📈 Позиции (Rank):** пакетное сканирование `SKU : запрос` на страницах `1..N`, сортировка, история в SQLite (`▲`/`▼`), экспорт в Excel и **✈ Позиции → TG**.
-4. **💬 Умные отзывы + AI:** постраничный сбор отзывов, плюсы/минусы в режимах `Оффлайн`, `Бесплатный g4f`, `Локальный Ollama` или `Платный API`, кнопка **`⚡ Проверить AI`**, экспорт в **📊 Excel** и отправка в **✈ Telegram**.
+4. **💬 Умные отзывы + AI:** постраничный сбор отзывов, плюсы/минусы в режимах `Оффлайн`, `Бесплатный g4f (9.0.3+)`, `Локальный Ollama` или `Официальный API` (OpenAI / Anthropic Claude / Gemini / DeepSeek / Mistral / xAI / Groq / Custom), кнопки **`🔍 Скан g4f`** и **`⚡ Проверить AI`**, экспорт в **📊 Excel** и отправка в **✈ Telegram**.
 5. **🌐 Прокси и Сессия:** HTTP/SOCKS5-прокси, **URL/ключ ротации MobileProxy.rent** (с кнопкой бесплатного 3-часового теста), Cookies/User-Agent, захват **Cookies через Chrome (`[browser]`)** в 1 клик и тест API Ping.
 6. **✈️ Telegram:** изолированный прокси для Telegram, **запуск интерактивного `OzonTelegramBot` одной кнопкой** прямо из окна и тест алертов.
 7. **📋 Журнал (и ☕ Донат в шапке):** логи в реальном времени и автосохранение всех параметров в `storage/gui_config.json`.

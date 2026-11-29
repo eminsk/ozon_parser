@@ -33,7 +33,12 @@ except ImportError:  # pragma: no cover
     ctk = None
 
 from ozon_parser import __version__
-from ozon_parser.ai import AI_PROVIDER_PRESETS, test_ai_provider
+from ozon_parser.ai import (
+    AI_PROVIDER_PRESETS,
+    get_g4f_version,
+    quick_scan_ai_providers,
+    test_ai_provider,
+)
 from ozon_parser.browser import harvest_ozon_cookies, is_browser_available
 from ozon_parser.client import OzonClient, filter_products
 from ozon_parser.config import (
@@ -665,23 +670,28 @@ class OzonGUIApp:
         self._ai_provider_map = {
             "Auto Free Pool (g4f)": "g4f",
             "g4f: Yqcloud": "Yqcloud",
-            "g4f: Airforce": "Airforce",
-            "g4f: LLM7": "LLM7",
+            "g4f: Cloudflare": "Cloudflare",
             "g4f: GLM": "GLM",
             "g4f: DeepInfra": "DeepInfra",
-            "g4f: Cerebras": "Cerebras",
+            "g4f: G4FSpace": "G4FSpace",
+            "g4f: KiloCode": "KiloCode",
+            "g4f: Airforce": "Airforce",
             "g4f: Pollinations": "Pollinations",
-            "OpenAI (Paid)": "openai",
-            "DeepSeek (Paid)": "deepseek",
+            "OpenAI (Official API)": "openai",
+            "Anthropic Claude (Official API)": "anthropic",
+            "Google Gemini (Official API)": "gemini",
+            "DeepSeek (Official API)": "deepseek",
+            "Mistral AI (Official API)": "mistral",
+            "xAI Grok (Official API)": "xai",
             "OpenRouter (Free + Paid)": "openrouter",
+            "Groq (Free Tier + Official)": "groq",
             "ProxyAPI (RU Paid)": "proxyapi",
-            "Groq (Free/Paid)": "groq",
-            "Google Gemini": "gemini",
+            "Custom Official API (OpenAI-Compat)": "custom",
             "Ollama (Local Free)": "ollama",
             "LM Studio (Local Free)": "lmstudio",
         }
         self.opt_review_ai_provider = ctk.CTkOptionMenu(
-            prov_box, values=list(self._ai_provider_map.keys()), width=205, command=self._on_ai_provider_selected
+            prov_box, values=list(self._ai_provider_map.keys()), width=230, command=self._on_ai_provider_selected
         )
         self.opt_review_ai_provider.pack()
 
@@ -690,15 +700,21 @@ class OzonGUIApp:
         )
 
         self.btn_review_ai_test = ctk.CTkButton(
-            row2, text="⚡ Проверить AI", width=135, height=30,
+            row2, text="⚡ Проверить AI", width=130, height=30,
             fg_color="#0284c7", hover_color="#0369a1", command=self._test_review_ai
         )
         self.btn_review_ai_test.pack(side="right", padx=(6, 0), pady=(14, 0))
 
+        self.btn_review_ai_scan = ctk.CTkButton(
+            row2, text="🔍 Скан g4f", width=110, height=30,
+            fg_color="#6366f1", hover_color="#4f46e5", command=self._scan_g4f_models
+        )
+        self.btn_review_ai_scan.pack(side="right", padx=(6, 0), pady=(14, 0))
+
         row3 = ctk.CTkFrame(top, fg_color="transparent")
         row3.pack(fill="x", padx=12, pady=(0, 6))
         self.entry_review_ai_key = self._make_labeled_entry(
-            row3, "API Key (для платных API — для Free g4f/Ollama пусто)", "sk-... или пусто", expand=True
+            row3, "API Key (для официальных API — для Free g4f/Ollama пусто)", "sk-... / sk-ant-... или пусто", expand=True
         )
         self.entry_review_ai_url = self._make_labeled_entry(
             row3, "API Base URL", "https://api.openai.com/v1 или http://localhost:11434/v1", width=270
@@ -712,9 +728,11 @@ class OzonGUIApp:
             command=self._send_reviews_tg
         ).pack(side="right", padx=(6, 0), pady=(14, 0))
 
+        g4f_ver = get_g4f_version()
+        g4f_tag = f"g4f v{g4f_ver}" if g4f_ver else "g4f не установлен"
         self.lbl_review_ai_status = ctk.CTkLabel(
             top,
-            text="💡 Бесплатные модели g4f ([ai]), локальный Ollama и платные API (OpenAI, DeepSeek, OpenRouter, ProxyAPI, Groq).",
+            text=f"💡 Бесплатные модели ({g4f_tag}), локальный Ollama и официальные API (OpenAI, Claude, Gemini, DeepSeek, Mistral, xAI, Custom).",
             font=ctk.CTkFont(size=11),
             text_color="#94a3b8",
         )
@@ -951,8 +969,16 @@ class OzonGUIApp:
         self.entry_review_pages.insert(0, str(cfg.review_pages))
         self.opt_review_sort.set(cfg.review_sort)
         self.opt_review_ai_mode.set(self._ai_mode_by_code.get(cfg.review_ai_mode, "Авто (Ключ → Free → Оффлайн)"))
-        if cfg.review_ai_provider in self._ai_provider_map:
-            self.opt_review_ai_provider.set(cfg.review_ai_provider)
+        legacy_provider_aliases = {
+            "OpenAI (Paid)": "OpenAI (Official API)",
+            "DeepSeek (Paid)": "DeepSeek (Official API)",
+            "Groq (Free/Paid)": "Groq (Free Tier + Official)",
+            "Google Gemini": "Google Gemini (Official API)",
+            "g4f: Cerebras": "Auto Free Pool (g4f)",
+        }
+        prov_val = legacy_provider_aliases.get(cfg.review_ai_provider, cfg.review_ai_provider)
+        if prov_val in self._ai_provider_map:
+            self.opt_review_ai_provider.set(prov_val)
         self.entry_review_ai_model.insert(0, cfg.review_ai_model)
         self.entry_review_ai_key.insert(0, cfg.review_ai_key)
         self.entry_review_ai_url.insert(0, cfg.review_ai_url)
@@ -1205,10 +1231,11 @@ class OzonGUIApp:
 
     def _on_ai_mode_selected(self, label: str) -> None:
         code = self._ai_mode_labels.get(label, "auto")
+        cur_slug = self._ai_provider_map.get(self.opt_review_ai_provider.get(), "")
         if code == "local":
             self.opt_review_ai_provider.set("Ollama (Local Free)")
             self._on_ai_provider_selected("Ollama (Local Free)")
-        elif code == "free" and self.opt_review_ai_provider.get() in ("OpenAI (Paid)", "DeepSeek (Paid)", "ProxyAPI (RU Paid)"):
+        elif code == "free" and cur_slug in ("openai", "anthropic", "deepseek", "mistral", "xai", "proxyapi", "custom"):
             self.opt_review_ai_provider.set("Auto Free Pool (g4f)")
 
     def _on_ai_provider_selected(self, label: str) -> None:
@@ -1221,6 +1248,52 @@ class OzonGUIApp:
                 self.entry_review_ai_model.configure(placeholder_text=f"по умолч.: {preset['default_model']}")
         else:
             self.entry_review_ai_model.configure(placeholder_text="авто по g4f-провайдеру")
+
+    def _scan_g4f_models(self) -> None:
+        self.btn_review_ai_scan.configure(state="disabled")
+        self.btn_review_ai_test.configure(state="disabled")
+        ver = get_g4f_version()
+        self.lbl_review_ai_status.configure(
+            text=f"⏳ Сканирование живых g4f моделей (g4f v{ver or '-'})...", text_color="#facc15"
+        )
+
+        def worker() -> None:
+            results = quick_scan_ai_providers(timeout=12.0)
+            working = [r for r in results if r.success]
+            for r in results:
+                tag = "LIVE" if r.success else "DEAD"
+                detail = r.response_text[:40] if r.success else f"{r.error_type}"
+                self._log(f"[AI Скан] {tag} {r.provider} ({r.tier}/{r.model or 'auto'}) {r.latency_seconds}s: {detail}")
+
+            def _apply() -> None:
+                if working:
+                    best = next((r for r in working if r.backend == "g4f"), working[0])
+                    if best.backend == "g4f":
+                        label = f"g4f: {best.provider}"
+                        if label not in self._ai_provider_map:
+                            self._ai_provider_map[label] = best.provider
+                            self.opt_review_ai_provider.configure(values=list(self._ai_provider_map.keys()))
+                        self.opt_review_ai_provider.set(label)
+                        self.entry_review_ai_url.delete(0, "end")
+                        if best.model and best.model != "(default)":
+                            self.entry_review_ai_model.delete(0, "end")
+                            self.entry_review_ai_model.insert(0, best.model)
+                    summary_txt = ", ".join(f"{r.provider}/{r.model or 'auto'} ({r.latency_seconds}s)" for r in working[:3])
+                    self.lbl_review_ai_status.configure(
+                        text=f"✅ Живые ({len(working)}/{len(results)}, g4f v{ver or '-'}): {summary_txt}",
+                        text_color="#4ade80",
+                    )
+                else:
+                    self.lbl_review_ai_status.configure(
+                        text=f"❌ Не найдено рабочих бесплатных моделей g4f (g4f v{ver or '-'}). Укажите официальный API ключ или Ollama.",
+                        text_color="#f87171",
+                    )
+                self.btn_review_ai_scan.configure(state="normal")
+                self.btn_review_ai_test.configure(state="normal")
+
+            self.root.after(0, _apply)
+
+        threading.Thread(target=worker, daemon=True).start()
 
     def _test_review_ai(self) -> None:
         cfg = self._save_ui_to_config()
@@ -1251,7 +1324,7 @@ class OzonGUIApp:
             self._log("[!] Укажите SKU или ссылку во вкладке «Умные отзывы».")
             return
         provider_id = self._ai_provider_map.get(cfg.review_ai_provider, cfg.review_ai_provider)
-        base_url_arg = (cfg.review_ai_url or None) if provider_id in AI_PROVIDER_PRESETS else None
+        base_url_arg = cfg.review_ai_url.strip() or None
         self.btn_review_run.configure(state="disabled")
         self.lbl_review_kpi.configure(text="⏳ Загрузка отзывов Ozon и AI-анализ...")
 
