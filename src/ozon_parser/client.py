@@ -9,7 +9,8 @@ import logging
 from pathlib import Path
 from typing import Any, Callable, Dict, Iterable, List, Optional, Sequence, Tuple, Union
 
-from ozon_parser.config import resolve_proxy_change_url
+from ozon_parser.config import OzonConfig, resolve_proxy_change_url
+from ozon_parser.proxy_pool import ProxyPool
 from ozon_parser.endpoints import (
     category_api_url,
     classify_target,
@@ -93,13 +94,18 @@ class OzonClient:
         self,
         *,
         proxy: Optional[str] = None,
+        proxies: Optional[Union[str, Path, Sequence[str], ProxyPool]] = None,
         proxy_change_url: Optional[str] = None,
         mobileproxy_key: Optional[str] = None,
+        proxy_min_interval: Optional[float] = None,
+        proxy_cooldown: float = 60.0,
+        direct_min_interval: float = 1.0,
         cookies: Optional[str] = None,
         user_agent: Optional[str] = None,
         timeout: float = 15.0,
         max_retries: int = 3,
         force_ipv4: bool = True,
+        impersonate: str = "auto",
         use_browser_fallback: bool = False,
         browser_headless: bool = True,
         tracker_db: Optional[Union[str, Path]] = None,
@@ -108,17 +114,45 @@ class OzonClient:
         resolved_change_url = resolve_proxy_change_url(proxy_change_url, mobileproxy_key)
         self.transport = transport or SyncOzonTransport(
             proxy=proxy,
+            proxies=proxies,
             proxy_change_url=resolved_change_url,
+            proxy_min_interval=proxy_min_interval,
+            proxy_cooldown=proxy_cooldown,
+            direct_min_interval=direct_min_interval,
             cookies=cookies,
             user_agent=user_agent,
             timeout=timeout,
             max_retries=max_retries,
             force_ipv4=force_ipv4,
+            impersonate=impersonate,
             use_browser_fallback=use_browser_fallback,
             browser_headless=browser_headless,
         )
         self.tracker = OzonPriceTracker(tracker_db) if tracker_db else None
         self._tracker_db_path = str(tracker_db) if tracker_db else "ozon_prices.db"
+
+    @classmethod
+    def from_config(cls, config: OzonConfig, **overrides: Any) -> "OzonClient":
+        """Construct an :class:`OzonClient` from an :class:`OzonConfig` instance."""
+        kwargs: Dict[str, Any] = {
+            "proxy": config.proxy,
+            "proxies": config.proxies or None,
+            "proxy_change_url": config.proxy_change_url,
+            "mobileproxy_key": config.mobileproxy_key,
+            "proxy_min_interval": config.proxy_min_interval,
+            "proxy_cooldown": config.proxy_cooldown,
+            "direct_min_interval": config.direct_min_interval,
+            "impersonate": config.impersonate,
+            "cookies": config.cookies,
+            "user_agent": config.user_agent,
+            "timeout": config.timeout,
+            "force_ipv4": config.force_ipv4,
+            "use_browser_fallback": config.use_browser_fallback,
+            "browser_headless": config.browser_headless,
+            "tracker_db": config.tracker_db,
+        }
+        kwargs.update(overrides)
+        return cls(**kwargs)
 
     def __enter__(self) -> "OzonClient":
         return self
@@ -474,13 +508,18 @@ class AsyncOzonClient:
         self,
         *,
         proxy: Optional[str] = None,
+        proxies: Optional[Union[str, Path, Sequence[str], ProxyPool]] = None,
         proxy_change_url: Optional[str] = None,
         mobileproxy_key: Optional[str] = None,
+        proxy_min_interval: Optional[float] = None,
+        proxy_cooldown: float = 60.0,
+        direct_min_interval: float = 1.0,
         cookies: Optional[str] = None,
         user_agent: Optional[str] = None,
         timeout: float = 15.0,
         max_retries: int = 3,
         force_ipv4: bool = True,
+        impersonate: str = "auto",
         concurrency: int = 12,
         tracker_db: Optional[Union[str, Path]] = None,
         transport: Optional[AsyncOzonTransport] = None,
@@ -488,15 +527,48 @@ class AsyncOzonClient:
         resolved_change_url = resolve_proxy_change_url(proxy_change_url, mobileproxy_key)
         self.transport = transport or AsyncOzonTransport(
             proxy=proxy,
+            proxies=proxies,
             proxy_change_url=resolved_change_url,
+            proxy_min_interval=proxy_min_interval,
+            proxy_cooldown=proxy_cooldown,
+            direct_min_interval=direct_min_interval,
             cookies=cookies,
             user_agent=user_agent,
             timeout=timeout,
             max_retries=max_retries,
             force_ipv4=force_ipv4,
+            impersonate=impersonate,
         )
-        self._sem = asyncio.Semaphore(max(1, int(concurrency)))
+        self._concurrency = max(1, int(concurrency))
+        self._sem_instance: Optional[asyncio.Semaphore] = None
         self.tracker = OzonPriceTracker(tracker_db) if tracker_db else None
+
+    @property
+    def _sem(self) -> asyncio.Semaphore:
+        if self._sem_instance is None:
+            self._sem_instance = asyncio.Semaphore(self._concurrency)
+        return self._sem_instance
+
+    @classmethod
+    def from_config(cls, config: OzonConfig, **overrides: Any) -> "AsyncOzonClient":
+        """Construct an :class:`AsyncOzonClient` from an :class:`OzonConfig` instance."""
+        kwargs: Dict[str, Any] = {
+            "proxy": config.proxy,
+            "proxies": config.proxies or None,
+            "proxy_change_url": config.proxy_change_url,
+            "mobileproxy_key": config.mobileproxy_key,
+            "proxy_min_interval": config.proxy_min_interval,
+            "proxy_cooldown": config.proxy_cooldown,
+            "direct_min_interval": config.direct_min_interval,
+            "impersonate": config.impersonate,
+            "cookies": config.cookies,
+            "user_agent": config.user_agent,
+            "timeout": config.timeout,
+            "force_ipv4": config.force_ipv4,
+            "tracker_db": config.tracker_db,
+        }
+        kwargs.update(overrides)
+        return cls(**kwargs)
 
     async def __aenter__(self) -> "AsyncOzonClient":
         return self
@@ -507,7 +579,21 @@ class AsyncOzonClient:
     async def close(self) -> None:
         await self.transport.close()
 
-    async def get_seller(self, seller_id: int) -> SellerInfo:
+    async def ping(self) -> Dict[str, Any]:
+        """Asynchronously verify Ozon composer API reachability and latency."""
+        if hasattr(self.transport, "ping"):
+            return await self.transport.ping()
+        return {"ok": False, "error": "Transport does not implement ping()"}
+
+    async def get_seller(self, seller_id_or_url: Union[int, str]) -> SellerInfo:
+        """Asynchronously fetch seller legal name, INN, order volume, and rating."""
+        seller_id = extract_seller_id(seller_id_or_url)
+        if seller_id is None:
+            product = await self.get_product(seller_id_or_url, with_seller=False)
+            if product.seller_id <= 0:
+                raise OzonValidationError(f"Could not resolve seller_id from {seller_id_or_url!r}")
+            seller_id = product.seller_id
+
         async with self._sem:
             payload = await self.transport.get_json(seller_modal_api_url(seller_id))
             return parse_seller_modal(payload, seller_id=seller_id)
@@ -528,7 +614,173 @@ class AsyncOzonClient:
                 _apply_seller_info(product, seller)
             except Exception:
                 pass
+        if self.tracker and product.price > 0:
+            self.tracker.track_products([product])
         return product
+
+    async def _paginate_listing(
+        self,
+        first_url_builder: Callable[[int, Optional[str]], str],
+        *,
+        max_pages: int = 3,
+        limit: int = 100,
+        with_seller: bool = False,
+    ) -> List[OzonProduct]:
+        collected: List[OzonProduct] = []
+        seen: set = set()
+        next_page: Optional[str] = None
+        seller_cache: Dict[int, SellerInfo] = {}
+
+        for page in range(1, max(1, int(max_pages)) + 1):
+            url = first_url_builder(page, next_page if page > 1 else None)
+            async with self._sem:
+                payload = await self.transport.get_json(url)
+            page_items, next_page = parse_catalog_composer(payload)
+            if not page_items:
+                break
+
+            added = 0
+            for prod in page_items:
+                if prod.id in seen:
+                    continue
+                seen.add(prod.id)
+                if with_seller and prod.seller_id > 0:
+                    if prod.seller_id not in seller_cache:
+                        try:
+                            seller_cache[prod.seller_id] = await self.get_seller(prod.seller_id)
+                        except Exception:
+                            pass
+                    _apply_seller_info(prod, seller_cache.get(prod.seller_id))
+                collected.append(prod)
+                added += 1
+                if len(collected) >= limit:
+                    break
+
+            if len(collected) >= limit or added == 0 or not next_page:
+                break
+
+        if self.tracker and collected:
+            self.tracker.track_products(collected)
+        return collected
+
+    async def fetch_search_page(
+        self,
+        query: str,
+        *,
+        page: int = 1,
+        sort: str = "score",
+        next_page_path: Optional[str] = None,
+    ) -> Tuple[List[OzonProduct], Optional[str]]:
+        """Asynchronously fetch a single search result page `(products, next_page_relative_url)`."""
+        async with self._sem:
+            payload = await self.transport.get_json(
+                search_api_url(query, page=page, sort=sort, next_page_path=next_page_path)
+            )
+        return parse_catalog_composer(payload)
+
+    async def search(
+        self,
+        query: str,
+        *,
+        max_pages: int = 3,
+        limit: int = 100,
+        sort: str = "score",
+        with_seller: bool = False,
+    ) -> List[OzonProduct]:
+        """Asynchronously search Ozon catalog across paginated composer results."""
+        return await self._paginate_listing(
+            lambda pg, np: search_api_url(query, page=pg, sort=sort, next_page_path=np),
+            max_pages=max_pages,
+            limit=limit,
+            with_seller=with_seller,
+        )
+
+    async def get_category(
+        self,
+        category_url_or_path: str,
+        *,
+        max_pages: int = 3,
+        limit: int = 100,
+        sort: str = "score",
+        with_seller: bool = False,
+    ) -> List[OzonProduct]:
+        """Asynchronously parse Ozon category products across pages."""
+        return await self._paginate_listing(
+            lambda pg, np: category_api_url(category_url_or_path, page=pg, sort=sort, next_page_path=np),
+            max_pages=max_pages,
+            limit=limit,
+            with_seller=with_seller,
+        )
+
+    async def get_seller_catalog(
+        self,
+        seller_id_or_url: Union[int, str],
+        *,
+        max_pages: int = 5,
+        limit: int = 200,
+        sort: str = "score",
+        with_seller: bool = False,
+    ) -> List[OzonProduct]:
+        """Asynchronously parse products belonging to an Ozon seller."""
+        seller_id = extract_seller_id(seller_id_or_url)
+        if seller_id is None:
+            seller_id = (await self.get_product(seller_id_or_url, with_seller=False)).seller_id
+        if seller_id <= 0:
+            raise OzonValidationError(f"Could not determine seller_id for {seller_id_or_url!r}")
+
+        return await self._paginate_listing(
+            lambda pg, np: seller_catalog_api_url(seller_id, page=pg, sort=sort, next_page_path=np),
+            max_pages=max_pages,
+            limit=limit,
+            with_seller=with_seller,
+        )
+
+    async def scrape_targets(
+        self,
+        targets: Sequence[str],
+        *,
+        max_pages: int = 2,
+        limit_per_target: int = 100,
+        with_seller: bool = False,
+    ) -> List[OzonProduct]:
+        """Asynchronously dispatch mixed list of Ozon product URLs, SKUs, categories, seller URLs, or queries."""
+        seen: set = set()
+        results: List[OzonProduct] = []
+
+        for raw in targets:
+            target = str(raw).strip()
+            if not target:
+                continue
+            kind, value = classify_target(target)
+            if kind == "product":
+                batch = [await self.get_product(int(value), with_seller=with_seller)]
+            elif kind == "seller":
+                batch = await self.get_seller_catalog(
+                    int(value),
+                    max_pages=max_pages,
+                    limit=limit_per_target,
+                    with_seller=with_seller,
+                )
+            elif kind == "category":
+                batch = await self.get_category(
+                    value,
+                    max_pages=max_pages,
+                    limit=limit_per_target,
+                    with_seller=with_seller,
+                )
+            else:
+                batch = await self.search(
+                    value,
+                    max_pages=max_pages,
+                    limit=limit_per_target,
+                    with_seller=with_seller,
+                )
+
+            for item in batch:
+                if item.id not in seen:
+                    seen.add(item.id)
+                    results.append(item)
+        return results
 
     async def gather_products(
         self,
@@ -611,6 +863,10 @@ class ParseOzon:
         limit: int = 100,
         with_seller: bool = False,
         proxy: Optional[str] = None,
+        proxies: Optional[Union[str, Path, Sequence[str], ProxyPool]] = None,
+        proxy_change_url: Optional[str] = None,
+        mobileproxy_key: Optional[str] = None,
+        impersonate: str = "auto",
         cookies: Optional[str] = None,
         use_browser_fallback: bool = False,
     ) -> None:
@@ -621,6 +877,10 @@ class ParseOzon:
         self.with_seller = with_seller
         self.client = OzonClient(
             proxy=proxy,
+            proxies=proxies,
+            proxy_change_url=proxy_change_url,
+            mobileproxy_key=mobileproxy_key,
+            impersonate=impersonate,
             cookies=cookies,
             use_browser_fallback=use_browser_fallback,
         )

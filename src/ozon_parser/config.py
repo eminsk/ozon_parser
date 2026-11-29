@@ -15,7 +15,7 @@ COMPOSER_API_URL = f"{OZON_BASE_URL}/api/composer-api.bx/page/json/v2"
 ENTRYPOINT_API_URL = f"{OZON_BASE_URL}/api/entrypoint-api.bx/page/json/v2"
 
 TELEGRAM_CHANNEL_URL = "https://t.me/avito_sdk_pro"
-DOCS_URL = "https://eminsk.github.io/"
+DOCS_URL = "https://eminsk.github.io/ozon-sdk-pro.html"
 ISSUES_URL = "https://github.com/eminsk/ozon_parser/issues"
 REPO_URL = "https://github.com/eminsk/ozon_parser"
 
@@ -76,8 +76,13 @@ class OzonConfig:
 
     targets: List[str] = field(default_factory=list)
     proxy: Optional[str] = None
+    proxies: List[str] = field(default_factory=list)
     proxy_change_url: Optional[str] = None
     mobileproxy_key: Optional[str] = None
+    proxy_min_interval: float = 4.0
+    proxy_cooldown: float = 60.0
+    direct_min_interval: float = 1.0
+    impersonate: str = "auto"
     cookies: Optional[str] = None
     user_agent: Optional[str] = None
     use_browser_fallback: bool = False
@@ -133,6 +138,13 @@ class OzonConfig:
                 if hasattr(cfg, key):
                     if key == "output_dir":
                         value = Path(value)
+                    elif key == "proxies":
+                        if isinstance(value, str):
+                            value = [line.strip() for line in value.splitlines() if line.strip() and not line.strip().startswith("#")]
+                        elif isinstance(value, (list, tuple)):
+                            value = [str(v).strip() for v in value if str(v).strip()]
+                        else:
+                            value = []
                     setattr(cfg, key, value)
         return cfg
 

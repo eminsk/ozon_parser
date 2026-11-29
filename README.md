@@ -6,12 +6,13 @@
   <b>Универсальный комплекс Ozon: Sync/Async SDK + Интерактивный Telegram-бот (`OzonTelegramBot`) + Автономный Windows .exe GUI + Composer API v2 + ИНН продавца + Ozon Карта + Трекер позиций + Умные отзывы + Бесплатный/Платный AI (`g4f` / Ollama / OpenAI / DeepSeek / OpenRouter) + 14 команд CLI + 9 инструментов MCP</b>
 </p>
 
-[![Релиз](https://img.shields.io/badge/релиз-v1.2.1-005BFF.svg?style=flat&logo=github)](https://github.com/eminsk/ozon_parser/releases/tag/v1.2.1)
+[![Релиз](https://img.shields.io/badge/релиз-v1.3.0-005BFF.svg?style=flat&logo=github)](https://github.com/eminsk/ozon_parser/releases/tag/v1.3.0)
+[![Документация](https://img.shields.io/badge/документация-RU_%2F_EN-0284c7.svg?style=flat)](https://eminsk.github.io/ozon-sdk-pro.html)
 [![Бесплатный тест прокси 3 часа](https://img.shields.io/badge/Прокси_без_VPN-Тест_3_часа_бесплатно-00C853?style=flat&logo=cloudflare&logoColor=white)](https://mobileproxy.rent/user.html?free&p=279117)
 [![PyPI](https://img.shields.io/pypi/v/ozon-sdk-pro.svg?style=flat&logo=pypi&color=005BFF)](https://pypi.org/project/ozon-sdk-pro/)
 [![Python](https://img.shields.io/badge/python-3.8%20--%203.16+%20%7C%20PyPy%20%7C%20No--GIL-3776AB.svg?style=flat&logo=python&logoColor=white)](https://www.python.org/)
 [![uv](https://img.shields.io/badge/uv-package%20manager-DE5FE9.svg?style=flat)](https://github.com/astral-sh/uv)
-[![Тесты](https://img.shields.io/badge/pytest-29%20passed%20%C3%97%2018%20runtimes-2ea44f.svg?style=flat&logo=pytest&logoColor=white)](https://github.com/eminsk/ozon_parser/tree/main/tests)
+[![Тесты](https://img.shields.io/badge/pytest-43%20passed%20%C3%97%2018%20runtimes-2ea44f.svg?style=flat&logo=pytest&logoColor=white)](https://github.com/eminsk/ozon_parser/tree/main/tests)
 [![Desktop GUI](https://img.shields.io/badge/Desktop%20GUI-Windows%20.exe%20%7C%207%20Вкладок%20%7C%20CustomTkinter-005BFF.svg?style=flat)](https://github.com/eminsk/ozon_parser#desktop-gui)
 [![MCP](https://img.shields.io/badge/MCP-9%20инструментов%20JSON--RPC%202.0-00C853.svg?style=flat)](https://github.com/eminsk/ozon_parser#mcp-server-for-ai-agents)
 [![Telegram Канал](https://img.shields.io/badge/Telegram_Канал-@avito__sdk__pro-26A5E4?style=flat&logo=telegram&logoColor=white)](https://t.me/avito_sdk_pro)
@@ -40,11 +41,11 @@
 | **Free-Threaded (No-GIL)** | 3.13t – 3.16t | ✅ Потокобезопасно (`RLock` + `ozon_parser._model`) |
 | **PyPy** | 3.8 – 3.12 | ✅ Полная совместимость Sync/Async SDK и CLI |
 
-Транспорт автоматически выбирает **`curl_cffi` (`[tls]`) → `httpx[http2]` → `requests`**, а при включении `use_browser_fallback=True` (или `ozon-parser cookies`) может задействовать опциональный Chrome через `[browser]`.
+Транспорт автоматически выбирает **`curl_cffi` (`[tls]`, авторотация `chrome136`/`chrome131`/`chrome124`/`safari184_ios`) → `httpx[http2]` → `requests`**, поддерживает **`ProxyPool`** (LRU, 6 форматов прокси, экспоненциальный cooldown и откат сессий при ротации IP), а при включении `use_browser_fallback=True` (или `ozon-parser cookies`) может задействовать опциональный Chrome через `[browser]`.
 
 ---
 
-## 🚀 Основные модули (`v1.2.1`)
+## 🚀 Основные модули (`v1.3.0`)
 
 1. **Composer API парсер и профилирование продавцов (`endpoints.py`, `widgets.py`, `client.py`):**
    - Извлечение карточек товаров (`/product/...`), поиска (`/search/`), категорий (`/category/...`) и витрин продавцов (`/seller/...`) через Composer API v2 и HTML `data-state`.
@@ -62,7 +63,9 @@
    - SQLite история цен (`ozon_latest_prices`, `ozon_price_history`) с учётом Ozon Карты и детектированием снижения цен (`price_drop`).
    - Проверка позиций по ключевым словам (`OzonRankTracker`) с историей и динамикой `▲`/`▼`.
    - Экспорт в **Excel `.xlsx`** (товары `to_excel`, отдельная выгрузка отзывов с AI-саммари `reviews_to_excel`, позиции `rank_results_to_excel`), **CSV UTF-8 BOM**, **JSON**, **JSONL**, `pandas.DataFrame` (`[dataframe]`).
-   - **`TelegramNotifier`** + полноценный интерактивный бот **`OzonTelegramBot`** (`/start`, `/search`, `/drops`, `/rank`, `/reviews`, `/seller`, `/workers`, `/limit`, `/proxy`, живые прогресс-бары и выгрузка `.xlsx` в чат через отдельный `tg_proxy` + `run_telegram_bot.py`).
+   - **`TelegramNotifier`** + полноценный интерактивный бот **`OzonTelegramBot`** (`/start`, `/search`, `/drops`, `/rank`, `/reviews`, `/seller`, `/workers`, `/limit`, `/proxy`, `/proxies`, `/tg_proxy`, живые прогресс-бары и выгрузка `.xlsx` в чат через отдельный `tg_proxy` + `run_telegram_bot.py`).
+4. **`ProxyPool` и устойчивость транспорта (`proxy_pool.py`, `http.py`):**
+   - Поддержка пула прокси во всех 6 форматах (`http://u:p@ip:port`, `u:p@ip:port`, `ip:port@u:p`, `ip:port:u:p`, `u:p:ip:port`, `ip:port`, `.txt`), автосброс keepalive/cookies при ротации IP, защита от замаскированных паролей (`***`), ограниченные ретраи на прямом IP и закрытие SQLite-дескрипторов на Windows.
 
 ---
 
@@ -267,7 +270,7 @@ uv run python run_telegram_bot.py
 }
 ```
 
-Переменные окружения: `OZON_PROXY`, `OZON_PROXY_CHANGE_URL`, `OZON_COOKIES`, `OZON_TRACKER_DB`, `OZON_AI_MODE`, `OZON_AI_PROVIDER`, `OZON_AI_MODEL`, `OZON_AI_BASE_URL`, `OZON_AI_KEY`, `OPENAI_API_KEY`, `DEEPSEEK_API_KEY`, `OPENROUTER_API_KEY`, `PROXYAPI_API_KEY`, `GROQ_API_KEY`, `GEMINI_API_KEY`.
+Переменные окружения: `OZON_PROXY`, `OZON_PROXIES`, `OZON_PROXY_CHANGE_URL`, `OZON_COOKIES`, `OZON_TG_PROXY`, `OZON_TRACKER_DB`, `OZON_AI_MODE`, `OZON_AI_PROVIDER`, `OZON_AI_MODEL`, `OZON_AI_BASE_URL`, `OZON_AI_KEY`, `OPENAI_API_KEY`, `DEEPSEEK_API_KEY`, `OPENROUTER_API_KEY`, `PROXYAPI_API_KEY`, `GROQ_API_KEY`, `GEMINI_API_KEY`.
 
 Инструменты: `ozon_get_card`, `ozon_get_seller`, `ozon_search`, `ozon_get_seller_catalog`, `ozon_get_reviews`, `ozon_smart_reviews`, `ozon_price_drops`, `ozon_check_rank`, `ozon_ai_providers`.
 
@@ -279,7 +282,7 @@ uv run python run_telegram_bot.py
 uv run --with pytest pytest -v
 ```
 
-**29 тестов** пройдены в CI на **Linux, Windows и macOS** (CPython 3.8–3.16, Free-Threaded 3.13t–3.16t, PyPy 3.8–3.12), включая команды `OzonTelegramBot`, колбэки, пакетный сбор и загрузку Excel.
+**43 теста** пройдены на **Linux, Windows и macOS** (CPython 3.8–3.16, Free-Threaded 3.13t–3.16t, PyPy 3.8–3.12), включая `ProxyPool` (6 форматов, failover), ротацию TLS/сессий, SQLite Windows cleanup, `AsyncOzonClient`, команды `OzonTelegramBot` (`/proxies`, `/tg_proxy`), CLI и MCP.
 
 ---
 

@@ -17,7 +17,7 @@ Supports CPython 3.8-3.16, PyPy 3.8-3.12, and Free-Threaded No-GIL (3.13t-3.16t)
 
 from __future__ import annotations
 
-__version__ = "1.2.1"
+__version__ = "1.3.0"
 
 from ozon_parser.ai import (
     AI_PROVIDER_PRESETS,
@@ -82,6 +82,14 @@ from ozon_parser.models import (
     PriceRecord,
     SellerInfo,
 )
+from ozon_parser.proxy_pool import (
+    DEFAULT_IMPERSONATE_POOL,
+    ProxyPool,
+    ProxySlot,
+    has_masked_proxy_password,
+    normalize_proxy_url,
+    parse_proxy_list,
+)
 from ozon_parser.rank import OzonRankTracker, RankResult
 from ozon_parser.reviews import SmartOzonReviewAnalyzer
 from ozon_parser.telegram import (
@@ -104,6 +112,7 @@ __all__ = [
     "AIProviderResult",
     "AsyncOzonClient",
     "BotInstanceLock",
+    "DEFAULT_IMPERSONATE_POOL",
     "DONATE_TRONSCAN_URL",
     "DONATE_USDT_TRC20",
     "FREE_G4F_CANDIDATES",
@@ -125,6 +134,8 @@ __all__ = [
     "OzonValidationError",
     "ParseOzon",
     "PriceRecord",
+    "ProxyPool",
+    "ProxySlot",
     "REVIEW_SORT_OPTIONS",
     "RankResult",
     "SORT_OPTIONS",
@@ -139,11 +150,14 @@ __all__ = [
     "filter_products",
     "find_ai_provider",
     "generate_completion",
+    "has_masked_proxy_password",
     "is_g4f_available",
     "list_ai_providers",
     "mask_proxy_url",
+    "normalize_proxy_url",
     "normalize_tg_proxy",
     "parse_price_number",
+    "parse_proxy_list",
     "product_api_url",
     "product_page_url",
     "quick_scan_ai_providers",

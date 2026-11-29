@@ -12,7 +12,7 @@ import io
 import json
 import os
 import sys
-from typing import Any, Dict, List, Optional
+from typing import Any, Dict, List, Optional, Sequence, Union
 
 from ozon_parser.client import OzonClient, filter_products
 from ozon_parser.export import to_excel
@@ -169,10 +169,12 @@ class OzonMCPServer:
         self,
         *,
         proxy: Optional[str] = None,
+        proxies: Optional[Union[str, Sequence[str]]] = None,
         proxy_change_url: Optional[str] = None,
         mobileproxy_key: Optional[str] = None,
         cookies: Optional[str] = None,
         user_agent: Optional[str] = None,
+        tg_proxy: Optional[str] = None,
         use_browser_fallback: Optional[bool] = None,
         tracker_db: Optional[str] = None,
         client: Optional[OzonClient] = None,
@@ -180,12 +182,14 @@ class OzonMCPServer:
         from ozon_parser.config import resolve_proxy_change_url
 
         self.proxy = proxy or os.environ.get("OZON_PROXY")
+        self.proxies = proxies if proxies is not None else os.environ.get("OZON_PROXIES")
         self.proxy_change_url = resolve_proxy_change_url(
             proxy_change_url or os.environ.get("OZON_PROXY_CHANGE_URL"),
             mobileproxy_key or os.environ.get("OZON_MOBILEPROXY_KEY"),
         )
         self.cookies = cookies or os.environ.get("OZON_COOKIES")
         self.user_agent = user_agent or os.environ.get("OZON_USER_AGENT")
+        self.tg_proxy = tg_proxy or os.environ.get("OZON_TG_PROXY")
         env_bf = (os.environ.get("OZON_BROWSER_FALLBACK") or "").strip().lower() in ("1", "true", "yes")
         self.use_browser_fallback = env_bf if use_browser_fallback is None else bool(use_browser_fallback)
         self.tracker_db = tracker_db or os.environ.get("OZON_TRACKER_DB") or "ozon_prices.db"
@@ -196,6 +200,7 @@ class OzonMCPServer:
         if self._client is None:
             self._client = OzonClient(
                 proxy=self.proxy,
+                proxies=self.proxies,
                 proxy_change_url=self.proxy_change_url,
                 cookies=self.cookies,
                 user_agent=self.user_agent,

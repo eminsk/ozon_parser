@@ -8,6 +8,7 @@ Scans paginated Ozon search results (`1..max_pages`), locates target SKU positio
 from __future__ import annotations
 
 import logging
+from contextlib import closing, contextmanager
 import sqlite3
 import threading
 from datetime import datetime, timezone
@@ -57,10 +58,12 @@ class OzonRankTracker:
         self._lock = threading.RLock()
         self._init_db()
 
-    def _connect(self) -> sqlite3.Connection:
-        conn = sqlite3.connect(str(self.db_path), timeout=30.0)
-        conn.row_factory = sqlite3.Row
-        return conn
+    @contextmanager
+    def _connect(self):
+        with closing(sqlite3.connect(str(self.db_path), timeout=30.0)) as conn:
+            conn.row_factory = sqlite3.Row
+            with conn:
+                yield conn
 
     def _init_db(self) -> None:
         with self._lock:

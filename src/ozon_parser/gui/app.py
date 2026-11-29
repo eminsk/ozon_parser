@@ -20,7 +20,7 @@ import threading
 import webbrowser
 from datetime import datetime
 from pathlib import Path
-from typing import Any, Dict, List, Optional, Set
+from typing import Any, Dict, List, Optional, Set, Tuple
 
 try:
     from tkinter import filedialog
@@ -47,10 +47,16 @@ from ozon_parser.config import (
     TELEGRAM_CHANNEL_URL,
     resolve_proxy_change_url,
 )
-from ozon_parser.exceptions import OzonAntiBotError
+from ozon_parser.exceptions import OzonAntiBotError, OzonRateLimitError
 from ozon_parser.export import rank_results_to_excel, reviews_to_excel, to_csv, to_excel, to_json
 from ozon_parser.http import CURL_CFFI_AVAILABLE
 from ozon_parser.models import OzonProduct, OzonReviewSummary
+from ozon_parser.proxy_pool import (
+    has_masked_proxy_password,
+    mask_proxy_url,
+    normalize_proxy_url,
+    parse_proxy_list,
+)
 from ozon_parser.rank import OzonRankTracker, RankResult
 from ozon_parser.telegram import OzonTelegramBot, TelegramNotifier
 
@@ -78,6 +84,58 @@ def _resolve_asset(filename: str) -> Optional[Path]:
     return None
 
 
+def resolve_gui_proxy_context(
+    proxy_string: str = "",
+    proxies_text: str = "",
+    proxy_change_url: str = "",
+) -> Dict[str, Any]:
+    """Validate and normalize GUI proxy fields into client-ready arguments."""
+    raw_single = (proxy_string or "").strip()
+    raw_pool = (proxies_text or "").strip()
+    if raw_single and has_masked_proxy_password(raw_single):
+        raise ValueError("Пароль одиночного прокси замаскирован ('***'). Введите реальный пароль.")
+    if raw_pool and has_masked_proxy_password(raw_pool):
+        raise ValueError("В списке пула прокси найден замаскированный пароль ('***'). Введите реальные данные.")
+
+    pool_list = parse_proxy_list(raw_pool) if raw_pool else []
+    norm_single = normalize_proxy_url(raw_single) if raw_single else None
+    change_url = resolve_proxy_change_url(proxy_change_url)
+
+    mode = "pool" if pool_list else ("mobile" if (norm_single and change_url) else ("proxy" if norm_single else "direct"))
+    return {
+        "proxy": norm_single,
+        "proxies": pool_list,
+        "proxy_change_url": change_url,
+        "mode": mode,
+        "has_proxy": bool(pool_list or norm_single),
+    }
+
+
+def classify_proxy_error(
+    status_code: int = 0,
+    blocked: bool = False,
+    error: Optional[str] = None,
+) -> Tuple[str, str]:
+    """Return user-friendly diagnostic message & badge color for GUI proxy ping results."""
+    err_low = (error or "").lower()
+    if "замаскирован" in err_low or "masked" in err_low or "***" in err_low:
+        return ("❌ Пароль прокси скрыт ('***') — введите реальный пароль", "#ef4444")
+    if status_code in (403, 439, 498) or blocked:
+        return (
+            f"❌ HTTP {status_code or 403} (Anti-Bot Ozon) — подключите RU 4G прокси или [browser] cookies",
+            "#ef4444",
+        )
+    if status_code == 429:
+        return ("⚠️ HTTP 429 (Лимит запросов) — включите ротацию IP или пул прокси", "#f59e0b")
+    if any(tok in err_low for tok in ("407", "proxy authentication", "auth")):
+        return ("❌ HTTP 407: неверный логин или пароль прокси", "#ef4444")
+    if any(tok in err_low for tok in ("timeout", "timed out")):
+        return ("❌ Таймаут соединения через прокси (проверьте IP:PORT и доступность)", "#ef4444")
+    if any(tok in err_low for tok in ("connection refused", "cannot connect", "resolve", "proxy")):
+        return (f"❌ Ошибка сети/прокси: {error}", "#ef4444")
+    return (f"❌ HTTP {status_code} ({error or 'Ошибка подключения'})", "#ef4444")
+
+
 class OzonGUIConfig:
     """Persistent GUI settings stored in `storage/gui_config.json`."""
 
@@ -101,6 +159,7 @@ class OzonGUIConfig:
         self.continuous_monitor: bool = False
         self.use_browser_fallback: bool = False
         self.proxy_string: str = ""
+        self.proxies_text: str = ""
         self.proxy_change_url: str = ""
         self.cookies: str = ""
         self.user_agent: str = ""
@@ -283,11 +342,11 @@ class OzonGUIApp:
             text_color="#38bdf8",
         ).pack(side="left", padx=(0 if self.header_logo else 20, 8), pady=14)
 
-        tls_label = "Chrome TLS (curl_cffi)" if CURL_CFFI_AVAILABLE else "HTTP/2 Client"
-        browser_label = " + Browser Ready" if is_browser_available() else ""
+        tls_label = "TLS Auto (Chrome/Safari)" if CURL_CFFI_AVAILABLE else "HTTP/2 Client"
+        browser_label = " + Browser" if is_browser_available() else ""
         ctk.CTkLabel(
             header,
-            text=f"v{__version__} • {tls_label}{browser_label}",
+            text=f"v{__version__} • ProxyPool • {tls_label}{browser_label}",
             font=ctk.CTkFont(size=11),
             text_color="#cbd5e1",
             fg_color="#1e3a8a",
@@ -752,6 +811,20 @@ class OzonGUIApp:
             entry.pack(side="left", padx=6)
             setattr(self, attr, entry)
 
+        pool_row = ctk.CTkFrame(frame, fg_color="transparent")
+        pool_row.pack(fill="x", padx=16, pady=6)
+        ctk.CTkLabel(
+            pool_row,
+            text="Пул прокси (ProxyPool,\nдо 6 форматов по строке):",
+            width=210,
+            anchor="nw",
+            justify="left",
+        ).pack(side="left", pady=(4, 0))
+        self.txt_proxies = ctk.CTkTextbox(
+            pool_row, height=74, width=480, font=ctk.CTkFont(family="Consolas", size=12)
+        )
+        self.txt_proxies.pack(side="left", padx=6)
+
         btn_row = ctk.CTkFrame(frame, fg_color="transparent")
         btn_row.pack(fill="x", padx=16, pady=(16, 8))
 
@@ -859,6 +932,9 @@ class OzonGUIApp:
         self.var_continuous.set(cfg.continuous_monitor)
 
         self.entry_proxy.insert(0, cfg.proxy_string)
+        self.txt_proxies.delete("1.0", "end")
+        if cfg.proxies_text:
+            self.txt_proxies.insert("1.0", cfg.proxies_text)
         self.entry_proxy_rotate.insert(0, cfg.proxy_change_url)
         self.entry_cookies.insert(0, cfg.cookies)
         self.entry_ua.insert(0, cfg.user_agent)
@@ -897,6 +973,7 @@ class OzonGUIApp:
         cfg.use_browser_fallback = bool(self.var_browser_fallback.get())
         cfg.continuous_monitor = bool(self.var_continuous.get())
         cfg.proxy_string = self.entry_proxy.get().strip()
+        cfg.proxies_text = self.txt_proxies.get("1.0", "end").strip()
         cfg.proxy_change_url = self.entry_proxy_rotate.get().strip()
         cfg.cookies = self.entry_cookies.get().strip()
         cfg.user_agent = self.entry_ua.get().strip()
@@ -982,9 +1059,11 @@ class OzonGUIApp:
         ).pack(side="right", padx=4)
 
     def _build_client_from_cfg(self, cfg: OzonGUIConfig) -> OzonClient:
+        ctx = resolve_gui_proxy_context(cfg.proxy_string, cfg.proxies_text, cfg.proxy_change_url)
         return OzonClient(
-            proxy=cfg.proxy_string or None,
-            proxy_change_url=resolve_proxy_change_url(cfg.proxy_change_url),
+            proxy=ctx["proxy"],
+            proxies=ctx["proxies"] or None,
+            proxy_change_url=ctx["proxy_change_url"],
             cookies=cfg.cookies or None,
             user_agent=cfg.user_agent or None,
             use_browser_fallback=cfg.use_browser_fallback,
@@ -1053,13 +1132,20 @@ class OzonGUIApp:
                                 if notifier and notifier.send_product(item):
                                     self.stats_tg += 1
                         self._log(f"Цикл завершён: получено {len(filtered)}, новых: {added}.")
-                    except OzonAntiBotError as exc:
-                        self._log(f"[Ozon Anti-Bot] {exc}")
+                    except (OzonAntiBotError, OzonRateLimitError) as exc:
+                        self._log(f"[Ozon Protection] {exc}")
+                        has_proxy = bool(cfg.proxy_string.strip() or cfg.proxies_text.strip() or cfg.proxy_change_url.strip())
+                        cooldown = 12.0 if has_proxy else 45.0
+                        if cfg.continuous_monitor:
+                            self._log(f"Пауза охлаждения {int(cooldown)} сек...")
+                            self.stop_event.wait(cooldown)
                     except Exception as exc:
                         self._log(f"[Ошибка цикла] {exc}")
                     if not cfg.continuous_monitor:
                         break
-                    self.stop_event.wait(max(5, cfg.interval_sec))
+                    has_proxy = bool(cfg.proxy_string.strip() or cfg.proxies_text.strip() or cfg.proxy_change_url.strip())
+                    min_wait = 5 if has_proxy else 15
+                    self.stop_event.wait(max(min_wait, cfg.interval_sec))
         finally:
             self.is_running = False
             self.root.after(0, lambda: self.btn_start.configure(state="normal"))
@@ -1324,10 +1410,17 @@ class OzonGUIApp:
             self._log("[!] Укажите Telegram Bot Token во вкладке Telegram.")
             return
 
+        try:
+            ctx = resolve_gui_proxy_context(cfg.proxy_string, cfg.proxies_text, cfg.proxy_change_url)
+        except ValueError as exc:
+            self._log(f"[!] {exc}")
+            return
+
         bot = OzonTelegramBot(
             bot_token=cfg.tg_token,
-            proxy=cfg.proxy_string or None,
-            proxy_change_url=resolve_proxy_change_url(cfg.proxy_change_url),
+            proxy=ctx["proxy"],
+            proxies=ctx["proxies"] or None,
+            proxy_change_url=ctx["proxy_change_url"],
             tg_proxy=cfg.tg_proxy or None,
             channel_id=cfg.tg_chat_id or None,
             limit=cfg.limit,
@@ -1364,18 +1457,38 @@ class OzonGUIApp:
 
     def _test_proxy_connectivity(self) -> None:
         cfg = self._save_ui_to_config()
+        try:
+            resolve_gui_proxy_context(cfg.proxy_string, cfg.proxies_text, cfg.proxy_change_url)
+        except ValueError as exc:
+            msg, color = classify_proxy_error(error=str(exc))
+            self.lbl_proxy_status.configure(text=msg, text_color=color)
+            self._log(f"[Proxy] {msg}")
+            return
+
         self.lbl_proxy_status.configure(text="⏳ Проверка...", text_color="#facc15")
 
         def run_check() -> None:
-            with self._build_client_from_cfg(cfg) as c:
-                res = c.ping()
-            if res["ok"]:
-                msg = f"✅ OK • {res['latency_ms']} мс ({res['tls']}, {res['bytes']} байт)"
-                color = "#22c55e"
-            else:
-                reason = "Anti-Bot Challenge" if res.get("blocked") else res.get("error", res["status_code"])
-                msg = f"❌ HTTP {res['status_code']} ({reason}) • {res['tls']}"
-                color = "#ef4444"
+            try:
+                with self._build_client_from_cfg(cfg) as c:
+                    res = c.ping()
+                if res.get("ok"):
+                    pool_info = (
+                        f" | пул {res['pool_healthy']}/{res['pool_total']}"
+                        if res.get("pool_total")
+                        else ""
+                    )
+                    msg = f"✅ OK • {res['latency_ms']} мс ({res.get('tls', 'http')}{pool_info}, {res.get('bytes', 0)} байт)"
+                    color = "#22c55e"
+                else:
+                    msg, color = classify_proxy_error(
+                        status_code=int(res.get("status_code") or 0),
+                        blocked=bool(res.get("blocked")),
+                        error=res.get("error"),
+                    )
+                    if res.get("tls"):
+                        msg = f"{msg} • {res['tls']}"
+            except Exception as exc:
+                msg, color = classify_proxy_error(error=str(exc))
             self.root.after(0, lambda: self.lbl_proxy_status.configure(text=msg, text_color=color))
 
         threading.Thread(target=run_check, daemon=True).start()
@@ -1408,10 +1521,17 @@ class OzonGUIApp:
         if not cfg.tg_token or not cfg.tg_chat_id:
             self._log("[!] Заполните Bot Token и Chat ID.")
             return
-        ok = TelegramNotifier(cfg.tg_token, cfg.tg_chat_id, proxy=cfg.tg_proxy or None).send_message(
-            "✅ <b>Ozon SDK Pro</b>: подключение Telegram работает!"
-        )
-        self._log("Тест Telegram успешен!" if ok else "[!] Ошибка отправки в Telegram.")
+
+        def worker() -> None:
+            try:
+                ok = TelegramNotifier(cfg.tg_token, cfg.tg_chat_id, proxy=cfg.tg_proxy or None).send_message(
+                    "✅ <b>Ozon SDK Pro</b>: подключение Telegram работает!"
+                )
+                self._log("Тест Telegram успешен!" if ok else "[!] Ошибка отправки в Telegram.")
+            except Exception as exc:
+                self._log(f"[!] Ошибка проверки Telegram: {exc}")
+
+        threading.Thread(target=worker, daemon=True).start()
 
     def _export_excel(self) -> None:
         if not self.discovered_items or filedialog is None:

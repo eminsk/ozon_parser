@@ -6,6 +6,7 @@ from __future__ import annotations
 
 import argparse
 import json
+import os
 import sys
 from pathlib import Path
 from typing import List, Optional
@@ -75,18 +76,20 @@ def _print_products_table(products: List[OzonProduct]) -> None:
 
 def _build_client(args: argparse.Namespace) -> OzonClient:
     return OzonClient(
-        proxy=getattr(args, "proxy", None),
-        proxy_change_url=getattr(args, "proxy_change_url", None),
-        mobileproxy_key=getattr(args, "mobileproxy_key", None),
-        cookies=getattr(args, "cookies", None),
-        user_agent=getattr(args, "user_agent", None),
+        proxy=getattr(args, "proxy", None) or os.getenv("OZON_PROXY"),
+        proxies=getattr(args, "proxies", None) or os.getenv("OZON_PROXIES"),
+        proxy_change_url=getattr(args, "proxy_change_url", None) or os.getenv("OZON_PROXY_CHANGE_URL"),
+        mobileproxy_key=getattr(args, "mobileproxy_key", None) or os.getenv("OZON_MOBILEPROXY_KEY"),
+        cookies=getattr(args, "cookies", None) or os.getenv("OZON_COOKIES"),
+        user_agent=getattr(args, "user_agent", None) or os.getenv("OZON_USER_AGENT"),
         use_browser_fallback=bool(getattr(args, "browser", False)),
         tracker_db=getattr(args, "db", None),
     )
 
 
 def _add_network_args(subparser: argparse.ArgumentParser, *, db_default: Optional[str] = "ozon_prices.db") -> None:
-    subparser.add_argument("--proxy", default=None, help="Proxy URL (http://user:pass@ip:port or socks5://...)")
+    subparser.add_argument("--proxy", default=None, help="Proxy URL (6 formats supported or OZON_PROXY)")
+    subparser.add_argument("--proxies", default=None, help="Multi-proxy list (comma/newline separated, .txt file, or OZON_PROXIES)")
     subparser.add_argument("--proxy-change-url", default=None, help="Mobile proxy IP rotation URL")
     subparser.add_argument("--mobileproxy-key", default=None, help="MobileProxy.rent/space API rotation key")
     subparser.add_argument("--cookies", default=None, help="Browser Cookie header string for Ozon session")
@@ -378,17 +381,16 @@ def main(argv: Optional[List[str]] = None) -> int:
         return main_gui()
 
     if args.command == "bot":
-        import os
-
         token = (args.tg_token or os.getenv("OZON_TG_TOKEN", "")).strip()
         if not token:
             print("Error: --tg-token or OZON_TG_TOKEN environment variable is required.", file=sys.stderr)
             return 1
         bot = OzonTelegramBot(
             bot_token=token,
-            proxy=args.proxy,
-            proxy_change_url=args.proxy_change_url,
-            mobileproxy_key=args.mobileproxy_key,
+            proxy=args.proxy or os.getenv("OZON_PROXY"),
+            proxies=getattr(args, "proxies", None) or os.getenv("OZON_PROXIES"),
+            proxy_change_url=args.proxy_change_url or os.getenv("OZON_PROXY_CHANGE_URL"),
+            mobileproxy_key=args.mobileproxy_key or os.getenv("OZON_MOBILEPROXY_KEY"),
             tg_proxy=args.tg_proxy or os.getenv("OZON_TG_PROXY"),
             channel_id=args.channel_id or os.getenv("OZON_TG_CHANNEL"),
             workers=args.workers,
@@ -396,8 +398,8 @@ def main(argv: Optional[List[str]] = None) -> int:
             max_pages=args.pages,
             sort=args.sort,
             with_seller=not args.no_seller,
-            cookies=args.cookies,
-            user_agent=args.user_agent,
+            cookies=args.cookies or os.getenv("OZON_COOKIES"),
+            user_agent=args.user_agent or os.getenv("OZON_USER_AGENT"),
             use_browser_fallback=bool(args.browser),
             tracker_db=args.db or "ozon_prices.db",
         )
@@ -408,6 +410,7 @@ def main(argv: Optional[List[str]] = None) -> int:
         from ozon_parser.mcp_server import OzonMCPServer
         srv = OzonMCPServer(
             proxy=args.proxy,
+            proxies=getattr(args, "proxies", None),
             proxy_change_url=args.proxy_change_url,
             mobileproxy_key=args.mobileproxy_key,
             cookies=args.cookies,
