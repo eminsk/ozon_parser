@@ -5,6 +5,7 @@ Core Sync & Async Ozon Clients (`OzonClient`, `AsyncOzonClient`) + `filter_produ
 from __future__ import annotations
 
 import asyncio
+import functools
 import logging
 from pathlib import Path
 from typing import Any, Callable, Dict, Iterable, List, Optional, Sequence, Tuple, Union
@@ -803,9 +804,11 @@ class AsyncOzonClient:
         limit: int = 100,
         max_pages: int = 5,
         sort: str = "published_at_desc",
+        product_name: str = "",
     ) -> OzonReviewSummary:
         """Asynchronously fetch paginated Ozon buyer reviews and offline summary."""
         sku = extract_sku(url_or_sku)
+        resolved_name = product_name.strip()
         reviews: List[OzonReviewItem] = []
         seen: set = set()
         next_page: Optional[str] = None
@@ -818,6 +821,12 @@ class AsyncOzonClient:
                 payload = await self.transport.get_json(
                     reviews_api_url(url_or_sku, page=page, sort=sort, next_page_path=next_page if page > 1 else None)
                 )
+            if not resolved_name and isinstance(payload, dict):
+                try:
+                    resolved_name = parse_product_composer(payload, sku=sku).name
+                except Exception:
+                    pass
+
             items, p_rating, p_total, p_next, p_aspects = parse_reviews_composer(payload, sku=sku)
             total_avail = max(total_avail, p_total)
             if avg_hint == 0.0 and p_rating > 0:
@@ -843,12 +852,49 @@ class AsyncOzonClient:
 
         return SmartOzonReviewAnalyzer._build_offline_summary(
             sku=sku,
-            product_name="",
+            product_name=resolved_name,
             total_available=total_avail or len(reviews),
             avg_rating_hint=avg_hint,
             aspect_tags=aspects,
             reviews=reviews,
         )
+
+    async def analyze_reviews(
+        self,
+        url_or_sku: Union[str, int],
+        *,
+        limit: int = 100,
+        max_pages: int = 5,
+        sort: str = "published_at_desc",
+        product_name: str = "",
+        ai_key: Optional[str] = None,
+        ai_base_url: Optional[str] = None,
+        ai_model: Optional[str] = None,
+        ai_mode: Optional[str] = None,
+        ai_provider: Optional[str] = None,
+        ai_timeout: float = 25.0,
+    ) -> OzonReviewSummary:
+        """Asynchronously fetch Ozon buyer reviews and enrich via configured LLM."""
+        summary = await self.fetch_reviews(
+            url_or_sku,
+            limit=limit,
+            max_pages=max_pages,
+            sort=sort,
+            product_name=product_name,
+        )
+        analyzer = SmartOzonReviewAnalyzer(self)  # type: ignore[arg-type]
+        fn = functools.partial(
+            analyzer.summarize_with_llm,
+            summary,
+            api_key=ai_key,
+            base_url=ai_base_url,
+            model=ai_model,
+            mode=ai_mode,
+            provider=ai_provider,
+            timeout=ai_timeout,
+        )
+        loop = asyncio.get_running_loop()
+        return await loop.run_in_executor(None, fn)
 
 
 class ParseOzon:

@@ -88,12 +88,35 @@ class OzonProduct(BaseModel):
         if not data.get("url") and sku > 0:
             data["url"] = f"https://www.ozon.ru/product/{sku}/"
 
-        price = float(data.get("price") or 0.0)
-        orig = float(data.get("original_price") or data.get("originalPrice") or 0.0)
+        def _to_price_float(v: Any) -> float:
+            if v is None or isinstance(v, bool):
+                return 0.0
+            if isinstance(v, (int, float)):
+                return float(v)
+            cleaned = (
+                str(v)
+                .replace("\u2009", "")
+                .replace("\xa0", "")
+                .replace("₽", "")
+                .replace(" ", "")
+                .replace(",", ".")
+                .strip()
+            )
+            if not cleaned:
+                return 0.0
+            try:
+                return float(cleaned)
+            except (TypeError, ValueError):
+                return 0.0
+
+        price = _to_price_float(data.get("price"))
+        orig = _to_price_float(data.get("original_price") or data.get("originalPrice"))
         card = data.get("card_price") if data.get("card_price") is not None else data.get("cardPrice")
-        card_f = float(card) if card not in (None, "", 0, 0.0) else None
+        card_f = _to_price_float(card) if card not in (None, "", 0, 0.0) else None
         if card_f is not None and card_f <= 0:
             card_f = None
+        data["price"] = price
+        data["original_price"] = orig
         data["card_price"] = card_f
 
         if not data.get("discount") and orig > price > 0:

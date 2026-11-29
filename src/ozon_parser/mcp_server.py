@@ -15,7 +15,7 @@ import sys
 from typing import Any, Dict, List, Optional, Sequence, Union
 
 from ozon_parser.client import OzonClient, filter_products
-from ozon_parser.export import to_excel
+from ozon_parser.export import reviews_to_excel, to_excel
 from ozon_parser.tracker import OzonPriceTracker
 
 SUPPORTED_PROTOCOL_VERSIONS = (
@@ -92,6 +92,7 @@ MCP_TOOLS_SCHEMA: List[Dict[str, Any]] = [
                 "max_pages": {"type": "integer", "default": 3},
                 "limit": {"type": "integer", "default": 50},
                 "sort": {"type": "string", "default": "published_at_desc"},
+                "excel_path": {"type": "string", "description": "Optional .xlsx output path"},
             },
             "required": ["target"],
         },
@@ -111,6 +112,7 @@ MCP_TOOLS_SCHEMA: List[Dict[str, Any]] = [
                 "ai_model": {"type": "string"},
                 "ai_base_url": {"type": "string"},
                 "ai_key": {"type": "string"},
+                "excel_path": {"type": "string", "description": "Optional .xlsx output path"},
             },
             "required": ["target"],
         },
@@ -309,6 +311,8 @@ class OzonMCPServer:
                 limit=int(args.get("limit", 50)),
                 sort=str(args.get("sort", "published_at_desc")),
             )
+            if args.get("excel_path"):
+                reviews_to_excel(summary, args["excel_path"])
             data = summary.model_dump()
             data["reviews"] = data["reviews"][:20]
             return data
@@ -325,6 +329,8 @@ class OzonMCPServer:
                 ai_model=args.get("ai_model"),
                 ai_base_url=args.get("ai_base_url"),
             )
+            if args.get("excel_path"):
+                reviews_to_excel(summary, args["excel_path"])
             data = summary.model_dump()
             data["reviews"] = data["reviews"][:15]
             return data
