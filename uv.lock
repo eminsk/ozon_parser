@@ -2914,7 +2914,7 @@ wheels = [
 
 [[package]]
 name = "ozon-sdk-pro"
-version = "1.3.2"
+version = "1.3.3"
 source = { editable = "." }
 dependencies = [
     { name = "httpx", extra = ["http2"] },
@@ -2942,6 +2942,10 @@ all = [
     { name = "pillow", version = "11.3.0", source = { registry = "https://pypi.org/simple" }, marker = "python_full_version == '3.9.*'" },
     { name = "pillow", version = "12.3.0", source = { registry = "https://pypi.org/simple" }, marker = "python_full_version == '3.10.*'" },
     { name = "pillow", version = "13.0.0", source = { registry = "https://pypi.org/simple" }, marker = "python_full_version >= '3.11'" },
+    { name = "selenium", version = "4.27.1", source = { registry = "https://pypi.org/simple" }, marker = "python_full_version < '3.9'" },
+    { name = "selenium", version = "4.36.0", source = { registry = "https://pypi.org/simple" }, marker = "python_full_version == '3.9.*'" },
+    { name = "selenium", version = "4.54.0", source = { registry = "https://pypi.org/simple" }, marker = "python_full_version >= '3.10'" },
+    { name = "selenium-stealth" },
 ]
 browser = [
     { name = "selenium", version = "4.27.1", source = { registry = "https://pypi.org/simple" }, marker = "python_full_version < '3.9'" },
@@ -3003,7 +3007,9 @@ requires-dist = [
     { name = "pillow", marker = "extra == 'all'", specifier = ">=10.0.0" },
     { name = "pillow", marker = "extra == 'gui'", specifier = ">=10.0.0" },
     { name = "requests", specifier = ">=2.31.0" },
+    { name = "selenium", marker = "extra == 'all'", specifier = ">=4.15.0" },
     { name = "selenium", marker = "extra == 'browser'", specifier = ">=4.15.0" },
+    { name = "selenium-stealth", marker = "extra == 'all'", specifier = ">=1.0.6" },
     { name = "selenium-stealth", marker = "extra == 'browser'", specifier = ">=1.0.6" },
     { name = "tomli", marker = "python_full_version < '3.11'", specifier = ">=2.0.0" },
 ]

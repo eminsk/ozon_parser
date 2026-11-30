@@ -6,8 +6,8 @@ from __future__ import annotations
 
 import html
 import re
-from typing import Optional, Tuple, Union
-from urllib.parse import parse_qs, quote, urlencode, urlparse
+from typing import Any, Optional, Tuple, Union
+from urllib.parse import parse_qs, quote, urlencode, urlparse, urlunparse
 
 from ozon_parser.config import (
     COMPOSER_API_URL,
@@ -137,9 +137,49 @@ def classify_target(target: str) -> Tuple[str, str]:
     return ("search", raw)
 
 
-def product_page_url(sku: Union[int, str]) -> str:
+def extract_ozon_redirect_base(payload: Any) -> Optional[str]:
+    """
+    Detect Ozon cross-domain regional redirect payloads such as:
+    `{"redirect": "https://www.ozon.ru/ozonid/domain_redirect?domain=ozon.by&redirect_uri=..."}`
+    or `{"redirect": "https://ozon.by/..."}` when `widgetStates` is absent.
+    Returns `"https://ozon.by"` (normalized scheme + host), or `None`.
+    """
+    if not isinstance(payload, dict) or payload.get("widgetStates"):
+        return None
+    redir = payload.get("redirect")
+    if not isinstance(redir, str) or not redir.strip():
+        return None
+    parsed = urlparse(redir.strip())
+    qs = parse_qs(parsed.query)
+    domain_param = (qs.get("domain") or [""])[0].strip().lower()
+    if domain_param and ("ozon." in domain_param) and "/" not in domain_param and " " not in domain_param:
+        return f"https://{domain_param}"
+    host = (parsed.netloc or "").strip().lower()
+    if host and "ozon." in host and host not in ("www.ozon.ru", "ozon.ru"):
+        scheme = parsed.scheme if parsed.scheme in ("http", "https") else "https"
+        return f"{scheme}://{host}"
+    return None
+
+
+def rewrite_ozon_url(url: str, base_url: Optional[str]) -> str:
+    """Rewrite an Ozon API/page URL to use an active regional storefront (`ozon.by`, `ozon.kz`, etc.)."""
+    if not url or not base_url:
+        return url
+    target_base = urlparse(base_url.strip())
+    if not target_base.netloc:
+        return url
+    src = urlparse(url)
+    src_host = (src.netloc or "").lower()
+    if not src_host or "ozon." not in src_host or src_host == target_base.netloc.lower():
+        return url
+    target_scheme = target_base.scheme if target_base.scheme in ("http", "https") else "https"
+    return urlunparse((target_scheme, target_base.netloc, src.path, src.params, src.query, src.fragment))
+
+
+def product_page_url(sku: Union[int, str], *, base_url: str = OZON_BASE_URL) -> str:
     """Return canonical buyer-facing Ozon product URL."""
-    return f"{OZON_BASE_URL}/product/{extract_sku(sku)}/"
+    clean_base = (base_url or OZON_BASE_URL).rstrip("/")
+    return f"{clean_base}/product/{extract_sku(sku)}/"
 
 
 def composer_page_url(
@@ -147,9 +187,15 @@ def composer_page_url(
     *,
     entrypoint: bool = False,
     with_rr: bool = True,
+    base_url: str = OZON_BASE_URL,
 ) -> str:
     """Build Ozon composer-api v2 URL for a relative page or modal route."""
-    base = ENTRYPOINT_API_URL if entrypoint else COMPOSER_API_URL
+    clean_base = (base_url or OZON_BASE_URL).rstrip("/")
+    if clean_base != OZON_BASE_URL:
+        api_path = "/api/entrypoint-api.bx/page/json/v2" if entrypoint else "/api/composer-api.bx/page/json/v2"
+        base = f"{clean_base}{api_path}"
+    else:
+        base = ENTRYPOINT_API_URL if entrypoint else COMPOSER_API_URL
     rel = relative_url if relative_url.startswith("/") else f"/{relative_url}"
     params = {"url": rel}
     if with_rr:

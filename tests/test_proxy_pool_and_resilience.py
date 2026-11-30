@@ -60,6 +60,7 @@ class TestProxyNormalizationAndPool:
 
     def test_masked_password_detected_and_rejected(self) -> None:
         assert has_masked_proxy_password("http://user:***@203.0.113.10:8080") is True
+        assert has_masked_proxy_password("BYF9AB:VUM4UFYzS**J2@mproxy.site:23915") is True
         assert has_masked_proxy_password("203.0.113.10:8080:user:***") is True
         assert has_masked_proxy_password("http://user:realpass@203.0.113.10:8080") is False
 
@@ -97,8 +98,9 @@ class TestProxyNormalizationAndPool:
 
 class TestTransportResilience:
     def test_direct_ip_caps_retries_and_rotates_tls_after_session_discard(self) -> None:
-        assert "safari180_ios" not in DEFAULT_IMPERSONATE_POOL
-        assert DEFAULT_IMPERSONATE_POOL == ("chrome136", "chrome131", "chrome124", "safari184_ios")
+        assert any(p.startswith("safari") for p in DEFAULT_IMPERSONATE_POOL)
+        assert DEFAULT_IMPERSONATE_POOL[0].startswith("safari")
+        assert "chrome136" in DEFAULT_IMPERSONATE_POOL
 
         tr = SyncOzonTransport(max_retries=5, direct_min_interval=0.0, impersonate="auto")
         profiles_seen = []
@@ -319,7 +321,166 @@ class TestBotCLIMCPGUIHelpers:
             resolve_gui_proxy_context("http://u:***@203.0.113.10:8080", "", "")
 
         msg, color = classify_proxy_error(status_code=439, blocked=True)
-        assert "439" in msg and color == "#ef4444"
+        assert "439" in msg and color == "#f59e0b"
 
         cfg = OzonGUIConfig()
         assert cfg.proxies_text == ""
+
+        from ozon_parser.gui.app import _split_rank_pair_line
+
+        assert _split_rank_pair_line("5132192646 Настенный светильник") == ("5132192646", "Настенный светильник")
+        assert _split_rank_pair_line("5132192646 Настенный светильник - белый") == (
+            "5132192646",
+            "Настенный светильник - белый",
+        )
+        assert _split_rank_pair_line("https://www.ozon.ru/product/5132192646/ Настенный светильник") == (
+            "https://www.ozon.ru/product/5132192646/",
+            "Настенный светильник",
+        )
+
+
+class TestAvitoSDKParityAndSessionBundles:
+    def test_native_headers_avoid_ua_and_accept_language_override_for_safari(self) -> None:
+        with patch("ozon_parser.http.CURL_CFFI_AVAILABLE", True):
+            tr = SyncOzonTransport(impersonate="safari184_ios", direct_min_interval=0.0)
+            hdrs = tr.build_headers()
+            assert "Accept-Language" not in hdrs
+            assert "User-Agent" not in hdrs
+            assert "x-o3-app-name" not in hdrs
+            tr.close()
+
+    def test_cookies_bundle_roundtrip_and_fingerprint_sync(self, tmp_path: Path) -> None:
+        from ozon_parser import (
+            MobileProxySpace,
+            infer_impersonate_from_ua,
+            load_own_cookies_bundle,
+            save_own_cookies_bundle,
+        )
+
+        bundle_path = tmp_path / "storage" / "own_cookies.json"
+        ua = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 Chrome/136.0.0.0 Safari/537.36"
+        save_own_cookies_bundle(bundle_path, cookies="abt_data=xyz; __cf_bm=abc", user_agent=ua)
+
+        cookies, loaded_ua, fp = load_own_cookies_bundle(bundle_path)
+        assert cookies == {"abt_data": "xyz", "__cf_bm": "abc"}
+        assert loaded_ua == ua
+        assert fp and fp.get("impersonate") == "chrome136"
+        assert infer_impersonate_from_ua(ua) == "chrome136"
+
+        tr = SyncOzonTransport(direct_min_interval=0.0)
+        tr.apply_fingerprint(fp, user_agent=loaded_ua, cookies=cookies)
+        assert tr.impersonate == "chrome136"
+        assert tr.cookies_dict["abt_data"] == "xyz"
+        hdrs = tr.build_headers()
+        assert hdrs["User-Agent"] == ua
+        assert 'v="136"' in hdrs["sec-ch-ua"]
+        assert "https://changeip.mobileproxy.space/" in MobileProxySpace.build_change_url("key777")
+        tr.close()
+
+    def test_curl_77_recovery_and_auth_proxy_tunnel_cleanup(self) -> None:
+        from ozon_parser.browser import _browser_proxy_context
+
+        tr = SyncOzonTransport(direct_min_interval=0.0)
+        calls = 0
+
+        class FakeSession:
+            cookies = {}
+
+            def get(self, url, **kwargs):
+                nonlocal calls
+                calls += 1
+                if calls == 1:
+                    raise RuntimeError("curl: (77) error setting certificate verify locations")
+                return MagicMock(status_code=200, text='{"ok": true}', content=b'{"ok": true}', headers={"content-type": "application/json"})
+
+            def close(self):
+                pass
+
+        with patch.object(tr, "_get_or_create_client", return_value=("cffi", FakeSession())):
+            res = tr._raw_get("https://www.ozon.ru/api/test")
+        assert res.status_code == 200
+        assert tr.verify is False
+        tr.close()
+
+        with _browser_proxy_context("203.0.113.10:8080:user1:pass1") as local_proxy:
+            assert local_proxy is not None
+            assert local_proxy.startswith("http://127.0.0.1:")
+
+    def test_ozon_domain_redirect_resolution_and_ping_honesty(self) -> None:
+        from ozon_parser.endpoints import extract_ozon_redirect_base, rewrite_ozon_url
+        from ozon_parser.http import AsyncOzonTransport, HttpResponse
+
+        redir_payload = {
+            "redirect": "https://www.ozon.ru/ozonid/domain_redirect?domain=ozon.by&redirect_uri=%2Fsearch%2F"
+        }
+        assert extract_ozon_redirect_base(redir_payload) == "https://ozon.by"
+        assert rewrite_ozon_url("https://www.ozon.ru/api/composer-api.bx/page/json/v2?url=/", "https://ozon.by") == (
+            "https://ozon.by/api/composer-api.bx/page/json/v2?url=/"
+        )
+
+        tr = SyncOzonTransport(
+            direct_min_interval=0.0,
+            user_agent="Mozilla/5.0 Chrome/136.0.0.0 Safari/537.36",
+            fingerprint={"impersonate": "chrome136"},
+        )
+        seen_urls = []
+
+        def fake_raw(url, params=None, headers=None, proxy=None, impersonate=None):
+            seen_urls.append((url, tr.build_headers(headers, impersonate=impersonate, url=url)))
+            if "www.ozon.ru" in url:
+                body = '{"redirect": "https://www.ozon.ru/ozonid/domain_redirect?domain=ozon.by&redirect_uri=%2F"}'
+                return HttpResponse(200, body, body.encode(), {"content-type": "application/json"})
+            body = '{"widgetStates": {"webStickyProducts-1": "{}"}}'
+            return HttpResponse(200, body, body.encode(), {"content-type": "application/json"})
+
+        with patch.object(tr, "_raw_get", side_effect=fake_raw):
+            res = tr.get_json("https://www.ozon.ru/api/composer-api.bx/page/json/v2?url=/product/123/")
+        assert "widgetStates" in res
+        assert tr.storefront_base_url == "https://ozon.by"
+        assert seen_urls[-1][0].startswith("https://ozon.by/")
+        assert seen_urls[-1][1]["Referer"] == "https://ozon.by/"
+
+        # If redirected ozon.by returns 403 challenge, ping must report ok=False rather than 200 redirect stub
+        tr2 = SyncOzonTransport(direct_min_interval=0.0)
+        with patch.object(
+            tr2,
+            "_raw_get",
+            side_effect=[
+                HttpResponse(
+                    200,
+                    '{"redirect": "https://www.ozon.ru/ozonid/domain_redirect?domain=ozon.by&redirect_uri=%2F"}',
+                    b"{}",
+                    {"content-type": "application/json"},
+                ),
+                HttpResponse(
+                    403,
+                    '{"challengeURL": "https://ozon.by/challenge.html"}',
+                    b"{}",
+                    {"content-type": "application/json", "ozon-antibot": "1"},
+                ),
+            ],
+        ):
+            p_res = tr2.ping()
+        assert p_res["ok"] is False
+        assert p_res["blocked"] is True
+        assert p_res["storefront"] == "https://ozon.by"
+        tr.close()
+        tr2.close()
+
+        async def run_async() -> None:
+            atr = AsyncOzonTransport(direct_min_interval=0.0)
+
+            async def fake_async_raw(url, params=None, headers=None, proxy=None, impersonate=None):
+                if "www.ozon.ru" in url:
+                    body = '{"redirect": "https://www.ozon.ru/ozonid/domain_redirect?domain=ozon.by&redirect_uri=%2F"}'
+                    return HttpResponse(200, body, body.encode(), {"content-type": "application/json"})
+                body = '{"widgetStates": {"searchResultsV2-1": "{}"}}'
+                return HttpResponse(200, body, body.encode(), {"content-type": "application/json"})
+
+            with patch.object(atr, "_raw_get", side_effect=fake_async_raw):
+                ares = await atr.get_json("https://www.ozon.ru/api/composer-api.bx/page/json/v2?url=/search/")
+            assert "widgetStates" in ares
+            assert atr.storefront_base_url == "https://ozon.by"
+            await atr.close()
+
+        asyncio.run(run_async())

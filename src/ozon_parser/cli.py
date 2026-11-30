@@ -459,11 +459,33 @@ def main(argv: Optional[List[str]] = None) -> int:
         return 0
 
     if args.command == "cookies":
-        from ozon_parser.browser import harvest_ozon_cookies
-        cookie_str = harvest_ozon_cookies(args.url, headless=not args.visible, proxy=args.proxy)
+        from ozon_parser.browser import harvest_ozon_session
+        from ozon_parser.cookies import save_own_cookies_bundle
+
+        session = harvest_ozon_session(
+            args.url,
+            headless=not args.visible,
+            proxy=args.proxy,
+            allow_cdp_fallback=True,
+        )
+        cookie_str = str(session.get("cookies") or "")
         if args.output:
-            Path(args.output).write_text(cookie_str, encoding="utf-8")
-            print(f"[+] Saved cookies -> {args.output}")
+            out_p = Path(args.output)
+            if out_p.suffix.lower() == ".json":
+                fp_meta: Dict[str, str] = {}
+                if session.get("impersonate"):
+                    fp_meta["impersonate"] = str(session["impersonate"])
+                if session.get("base_url"):
+                    fp_meta["base_url"] = str(session["base_url"])
+                save_own_cookies_bundle(
+                    out_p,
+                    cookies=cookie_str,
+                    user_agent=str(session.get("user_agent") or ""),
+                    fingerprint=fp_meta or None,
+                )
+            else:
+                out_p.write_text(cookie_str, encoding="utf-8")
+            print(f"[+] Saved cookies ({session.get('count', 0)} items) -> {args.output}")
         else:
             print(cookie_str)
         return 0

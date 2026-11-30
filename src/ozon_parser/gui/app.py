@@ -15,6 +15,8 @@ from __future__ import annotations
 import json
 import logging
 import queue
+import random
+import re
 import sys
 import threading
 import webbrowser
@@ -39,7 +41,11 @@ from ozon_parser.ai import (
     quick_scan_ai_providers,
     test_ai_provider,
 )
-from ozon_parser.browser import harvest_ozon_cookies, is_browser_available
+from ozon_parser.browser import (
+    harvest_ozon_session,
+    is_browser_available,
+    is_session_capture_available,
+)
 from ozon_parser.client import OzonClient, filter_products
 from ozon_parser.config import (
     DONATE_TRONSCAN_URL,
@@ -52,7 +58,13 @@ from ozon_parser.config import (
     TELEGRAM_CHANNEL_URL,
     resolve_proxy_change_url,
 )
-from ozon_parser.exceptions import OzonAntiBotError, OzonRateLimitError
+from ozon_parser.cookies import (
+    format_cookie_header,
+    load_own_cookies_bundle,
+    parse_cookie_header,
+    save_own_cookies_bundle,
+)
+from ozon_parser.exceptions import OzonAntiBotError, OzonNotFoundError, OzonRateLimitError
 from ozon_parser.export import rank_results_to_excel, reviews_to_excel, to_csv, to_excel, to_json
 from ozon_parser.http import CURL_CFFI_AVAILABLE
 from ozon_parser.models import OzonProduct, OzonReviewSummary
@@ -116,18 +128,97 @@ def resolve_gui_proxy_context(
     }
 
 
+def _parse_int(raw: str, default: int, *, minimum: int = 1) -> int:
+    try:
+        val = int(str(raw).strip())
+        return max(minimum, val)
+    except (TypeError, ValueError):
+        return default
+
+
+def _split_rank_pair_line(line: str) -> Optional[Tuple[str, str]]:
+    """
+    Parse Rank entry line supporting:
+    - `5132192646 : запрос`
+    - `5132192646 запрос`
+    - `5132192646 - запрос` / `| запрос` / `; запрос`
+    - `https://www.ozon.ru/product/... запрос` or `... : запрос`
+    """
+    text = (line or "").strip()
+    if not text:
+        return None
+    for sep in (" : ", "|", "\t", ";"):
+        if sep in text:
+            left, right = text.split(sep, 1)
+            if left.strip() and right.strip():
+                return left.strip(), right.strip()
+    for dash_sep in (" — ", " - "):
+        if dash_sep in text:
+            left, right = text.split(dash_sep, 1)
+            l_clean, r_clean = left.strip(), right.strip()
+            if r_clean and (l_clean.isdigit() or l_clean.startswith(("http://", "https://"))):
+                return l_clean, r_clean
+    scheme_pos = text.find("://")
+    search_from = scheme_pos + 3 if scheme_pos != -1 else 0
+    colon_pos = text.find(":", search_from)
+    if colon_pos != -1:
+        left, right = text[:colon_pos].strip(), text[colon_pos + 1 :].strip()
+        if left and right:
+            return left, right
+    match = re.match(r"^\s*(https?://\S+|\d+)\s+(.+?)\s*$", text)
+    if match:
+        return match.group(1).strip(), match.group(2).strip()
+    return None
+
+
+def compute_gui_url_pause(
+    has_proxy_pool: bool,
+    has_rotation: bool,
+    targets_count: int,
+    had_empty_or_waf: bool = False,
+) -> float:
+    """Compute interruptible cooldown pause matching `avito-sdk` direct-IP protection."""
+    if targets_count <= 1 and not had_empty_or_waf:
+        return 0.0
+    if has_proxy_pool:
+        base = 1.2 if targets_count > 1 else 0.0
+        extra = 2.0 if had_empty_or_waf else 0.0
+    elif has_rotation:
+        base = 2.0 if targets_count > 1 else 0.0
+        extra = 3.0 if had_empty_or_waf else 0.0
+    else:
+        base = (6.0 + random.uniform(0.4, 1.6)) if targets_count > 1 else 0.0
+        extra = 8.0 if had_empty_or_waf else 0.0
+    return base + extra
+
+
 def classify_proxy_error(
     status_code: int = 0,
     blocked: bool = False,
     error: Optional[str] = None,
+    *,
+    has_proxy: bool = True,
+    has_cookies: bool = False,
+    antibot_type: str = "",
 ) -> Tuple[str, str]:
     """Return user-friendly diagnostic message & badge color for GUI proxy ping results."""
     err_low = (error or "").lower()
     if "замаскирован" in err_low or "masked" in err_low or "***" in err_low:
-        return ("❌ Пароль прокси скрыт ('***') — введите реальный пароль", "#ef4444")
+        return ("❌ Пароль прокси скрыт ('***' / '**') — введите реальный пароль", "#ef4444")
     if status_code in (403, 439, 498) or blocked:
+        kind_tag = f" ({antibot_type})" if antibot_type else ""
+        if not has_proxy and not has_cookies:
+            return (
+                f"⚠️ HTTP {status_code or 403}{kind_tag}: прямой IP под защитой Ozon — нажмите «Захватить Cookies» или подключите RU прокси",
+                "#f59e0b",
+            )
+        if has_proxy:
+            return (
+                f"⚠️ HTTP {status_code or 403}{kind_tag}: прокси работает, но Ozon заблокировал IP — смените IP или захватите Cookies",
+                "#f59e0b",
+            )
         return (
-            f"❌ HTTP {status_code or 403} (Anti-Bot Ozon) — подключите RU 4G прокси или [browser] cookies",
+            f"❌ HTTP {status_code or 403}{kind_tag} (Anti-Bot Ozon) — обновите Cookies в Chrome/Edge или подключите RU 4G прокси",
             "#ef4444",
         )
     if status_code == 429:
@@ -176,6 +267,7 @@ class OzonGUIConfig:
             "1619925434 : видеокарта rtx 4060",
         ]
         self.rank_pages: int = 3
+        self.rank_sort: str = "score"
         self.review_target: str = "1619925434"
         self.review_pages: int = 3
         self.review_sort: str = "published_at_desc"
@@ -347,8 +439,8 @@ class OzonGUIApp:
             text_color="#38bdf8",
         ).pack(side="left", padx=(0 if self.header_logo else 20, 8), pady=14)
 
-        tls_label = "TLS Auto (Chrome/Safari)" if CURL_CFFI_AVAILABLE else "HTTP/2 Client"
-        browser_label = " + Browser" if is_browser_available() else ""
+        tls_label = "Safari iOS / Chrome TLS (curl_cffi)" if CURL_CFFI_AVAILABLE else "HTTP/2 Client"
+        browser_label = " + Browser" if (is_browser_available() or is_session_capture_available()) else ""
         ctk.CTkLabel(
             header,
             text=f"v{__version__} • ProxyPool • {tls_label}{browser_label}",
@@ -611,6 +703,14 @@ class OzonGUIApp:
             command=self._send_rank_excel_tg
         ).pack(fill="x", padx=12, pady=(2, 4))
 
+        ctk.CTkLabel(
+            left,
+            text="Форматы: 5132192646 : запрос  или  5132192646 запрос\nТакже поддерживается ссылка /product/... + запрос.",
+            font=ctk.CTkFont(size=11),
+            text_color="#94a3b8",
+            justify="left",
+        ).pack(anchor="w", padx=12, pady=(10, 6))
+
         self.rank_scroll = ctk.CTkScrollableFrame(self.tab_rank, fg_color="#0f172a", corner_radius=8)
         self.rank_scroll.pack(side="right", fill="both", expand=True, padx=(6, 10), pady=10)
         self.lbl_rank_placeholder = ctk.CTkLabel(
@@ -852,12 +952,21 @@ class OzonGUIApp:
         ).pack(side="left")
 
         ctk.CTkButton(
-            btn_row, text="🍪 Захватить Cookies (Chrome [browser])", width=265, fg_color="#7c3aed", hover_color="#6d28d9",
+            btn_row, text="🍪 Захватить Cookies (Chrome/Edge)", width=265, fg_color="#7c3aed", hover_color="#6d28d9",
             command=self._capture_cookies_browser
         ).pack(side="left", padx=(10, 0))
 
-        self.lbl_proxy_status = ctk.CTkLabel(btn_row, text="", text_color="#cbd5e1", font=ctk.CTkFont(size=12))
-        self.lbl_proxy_status.pack(side="left", padx=14)
+        ctk.CTkButton(
+            btn_row, text="🧹 Очистить Cookies", width=155, fg_color="#334155", hover_color="#475569",
+            command=self._clear_session_credentials,
+        ).pack(side="left", padx=(10, 0))
+
+        status_row = ctk.CTkFrame(frame, fg_color="transparent")
+        status_row.pack(fill="x", padx=16, pady=(2, 8))
+        self.lbl_proxy_status = ctk.CTkLabel(
+            status_row, text="", text_color="#cbd5e1", font=ctk.CTkFont(size=12), anchor="w", justify="left", wraplength=920
+        )
+        self.lbl_proxy_status.pack(fill="x", anchor="w")
 
     def _build_tg_tab(self) -> None:
         frame = ctk.CTkFrame(self.tab_tg, fg_color="#0f172a", corner_radius=8)
@@ -965,6 +1074,8 @@ class OzonGUIApp:
         self.txt_rank_pairs.delete("1.0", "end")
         self.txt_rank_pairs.insert("1.0", "\n".join(cfg.rank_pairs))
         self.entry_rank_pages.insert(0, str(cfg.rank_pages))
+        if cfg.rank_sort in SORT_OPTIONS:
+            self.opt_rank_sort.set(cfg.rank_sort)
         self.entry_review_target.insert(0, cfg.review_target)
         self.entry_review_pages.insert(0, str(cfg.review_pages))
         self.opt_review_sort.set(cfg.review_sort)
@@ -992,9 +1103,9 @@ class OzonGUIApp:
         cfg.min_rating = self.entry_min_rating.get().strip()
         cfg.white_keywords = self.entry_white.get().strip()
         cfg.black_keywords = self.entry_black.get().strip()
-        cfg.max_pages = int(self.entry_pages.get().strip() or 2)
-        cfg.limit = int(self.entry_limit.get().strip() or 50)
-        cfg.interval_sec = int(self.entry_interval.get().strip() or 60)
+        cfg.max_pages = _parse_int(self.entry_pages.get(), 2)
+        cfg.limit = _parse_int(self.entry_limit.get(), 50)
+        cfg.interval_sec = _parse_int(self.entry_interval.get(), 60, minimum=5)
         cfg.with_seller = bool(self.var_with_seller.get())
         cfg.use_browser_fallback = bool(self.var_browser_fallback.get())
         cfg.continuous_monitor = bool(self.var_continuous.get())
@@ -1008,9 +1119,10 @@ class OzonGUIApp:
         cfg.tg_proxy = self.entry_tg_proxy.get().strip()
         cfg.tg_notify = bool(self.var_tg_notify.get())
         cfg.rank_pairs = [line.strip() for line in self.txt_rank_pairs.get("1.0", "end").splitlines() if line.strip()]
-        cfg.rank_pages = int(self.entry_rank_pages.get().strip() or 3)
+        cfg.rank_pages = _parse_int(self.entry_rank_pages.get(), 3)
+        cfg.rank_sort = self.opt_rank_sort.get()
         cfg.review_target = self.entry_review_target.get().strip()
-        cfg.review_pages = int(self.entry_review_pages.get().strip() or 3)
+        cfg.review_pages = _parse_int(self.entry_review_pages.get(), 3)
         cfg.review_sort = self.opt_review_sort.get()
         cfg.review_ai_mode = self._ai_mode_labels.get(self.opt_review_ai_mode.get(), "auto")
         cfg.review_ai_provider = self.opt_review_ai_provider.get()
@@ -1084,15 +1196,30 @@ class OzonGUIApp:
             font=ctk.CTkFont(size=11, weight="bold"), command=lambda u=product.url: webbrowser.open(u)
         ).pack(side="right", padx=4)
 
+    def _load_session_bundle(self, cfg: OzonGUIConfig) -> Tuple[Optional[str], Optional[str], Optional[Dict[str, Any]]]:
+        own_path = _get_base_dir() / "storage" / "own_cookies.json"
+        own_cookies, own_ua, own_fp = load_own_cookies_bundle(own_path)
+        merged_cookies: Dict[str, str] = {}
+        if own_cookies:
+            merged_cookies.update(own_cookies)
+        if cfg.cookies:
+            merged_cookies.update(parse_cookie_header(cfg.cookies))
+        cookies_str = format_cookie_header(merged_cookies) if merged_cookies else (cfg.cookies or None)
+        ua = (cfg.user_agent or "").strip() or own_ua
+        return cookies_str, ua, own_fp
+
     def _build_client_from_cfg(self, cfg: OzonGUIConfig) -> OzonClient:
         ctx = resolve_gui_proxy_context(cfg.proxy_string, cfg.proxies_text, cfg.proxy_change_url)
+        cookies_str, user_agent, fingerprint = self._load_session_bundle(cfg)
         return OzonClient(
             proxy=ctx["proxy"],
             proxies=ctx["proxies"] or None,
             proxy_change_url=ctx["proxy_change_url"],
-            cookies=cfg.cookies or None,
-            user_agent=cfg.user_agent or None,
+            cookies=cookies_str,
+            user_agent=user_agent,
+            fingerprint=fingerprint,
             use_browser_fallback=cfg.use_browser_fallback,
+            browser_headless=False,
             tracker_db=str(_get_base_dir() / "storage" / "ozon_prices.db"),
         )
 
@@ -1128,12 +1255,7 @@ class OzonGUIApp:
                     self.stats_checks += 1
                     self._log(f"Запуск #{self.stats_checks}: {len(cfg.targets)} целей...")
                     try:
-                        raw = client.scrape_targets(
-                            cfg.targets,
-                            max_pages=cfg.max_pages,
-                            limit_per_target=cfg.limit,
-                            with_seller=cfg.with_seller,
-                        )
+                        had_waf = False
                         min_p = float(cfg.min_price.replace(",", ".")) if cfg.min_price else 0.0
                         max_p = float(cfg.max_price.replace(",", ".")) if cfg.max_price else 999_999_999.0
                         min_d = int(cfg.min_discount) if cfg.min_discount.isdigit() else 0
@@ -1141,54 +1263,141 @@ class OzonGUIApp:
                         whites = [x.strip() for x in cfg.white_keywords.split(",") if x.strip()]
                         blacks = [x.strip() for x in cfg.black_keywords.split(",") if x.strip()]
 
-                        filtered = filter_products(
-                            raw, min_price=min_p, max_price=max_p, min_discount=min_d,
-                            min_rating=min_r, white_keywords=whites, black_keywords=blacks
-                        )
+                        total_filtered = 0
                         added = 0
-                        for item in filtered:
-                            if item.id not in self.seen_ids:
-                                self.seen_ids.add(item.id)
-                                self.discovered_items.append(item)
-                                self.stats_found += 1
-                                if item.discount > 0 or item.price_drop:
-                                    self.stats_discounts += 1
-                                self.item_queue.put(item)
-                                added += 1
-                                if notifier and notifier.send_product(item):
-                                    self.stats_tg += 1
-                        self._log(f"Цикл завершён: получено {len(filtered)}, новых: {added}.")
+                        for t_idx, raw_tgt in enumerate(cfg.targets, start=1):
+                            if self.stop_event.is_set():
+                                break
+                            tgt = str(raw_tgt).strip()
+                            if not tgt:
+                                continue
+                            try:
+                                raw = client.scrape_targets(
+                                    [tgt],
+                                    max_pages=cfg.max_pages,
+                                    limit_per_target=cfg.limit,
+                                    with_seller=cfg.with_seller,
+                                )
+                            except OzonNotFoundError:
+                                self._log(f"[404] Товар/страница не найдена на витрине Ozon: {tgt}")
+                                continue
+                            except (OzonAntiBotError, OzonRateLimitError) as exc:
+                                had_waf = True
+                                self._log(f"[Ozon Protection] {tgt}: {exc}")
+                                break
+
+                            non_empty = [
+                                p for p in raw
+                                if (p.name and p.name.strip()) or p.price > 0 or bool(p.image_url)
+                            ]
+                            skipped_empty = len(raw) - len(non_empty)
+                            if skipped_empty > 0:
+                                self._log(
+                                    f"[Предупреждение] Цель {tgt!r}: получена пустая карточка без виджетов "
+                                    f"(домен витрины: {client.transport.storefront_base_url or 'ozon.ru'})."
+                                )
+                                had_waf = True
+
+                            filtered = filter_products(
+                                non_empty, min_price=min_p, max_price=max_p, min_discount=min_d,
+                                min_rating=min_r, white_keywords=whites, black_keywords=blacks
+                            )
+                            total_filtered += len(filtered)
+                            for item in filtered:
+                                if item.id not in self.seen_ids:
+                                    self.seen_ids.add(item.id)
+                                    self.discovered_items.append(item)
+                                    self.stats_found += 1
+                                    if item.discount > 0 or item.price_drop:
+                                        self.stats_discounts += 1
+                                    self.item_queue.put(item)
+                                    added += 1
+                                    if notifier and notifier.send_product(item):
+                                        self.stats_tg += 1
+                            if t_idx < len(cfg.targets):
+                                inter_pause = compute_gui_url_pause(
+                                    client.transport.has_proxy_pool,
+                                    bool(client.transport.proxy_change_url),
+                                    len(cfg.targets),
+                                    had_empty_or_waf=had_waf,
+                                )
+                                if inter_pause > 0:
+                                    self.stop_event.wait(min(inter_pause, 4.0))
+
+                        self._log(f"Цикл завершён: получено {total_filtered}, новых: {added}.")
+                        if total_filtered == 0:
+                            had_waf = True
                     except (OzonAntiBotError, OzonRateLimitError) as exc:
+                        had_waf = True
                         self._log(f"[Ozon Protection] {exc}")
-                        has_proxy = bool(cfg.proxy_string.strip() or cfg.proxies_text.strip() or cfg.proxy_change_url.strip())
-                        cooldown = 12.0 if has_proxy else 45.0
                         if cfg.continuous_monitor:
+                            pause = compute_gui_url_pause(
+                                client.transport.has_proxy_pool,
+                                bool(client.transport.proxy_change_url),
+                                len(cfg.targets),
+                                had_empty_or_waf=True,
+                            )
+                            cooldown = max(pause, 12.0 if client.transport.has_proxy_pool else 35.0)
                             self._log(f"Пауза охлаждения {int(cooldown)} сек...")
                             self.stop_event.wait(cooldown)
                     except Exception as exc:
                         self._log(f"[Ошибка цикла] {exc}")
                     if not cfg.continuous_monitor:
                         break
+                    base_pause = compute_gui_url_pause(
+                        client.transport.has_proxy_pool,
+                        bool(client.transport.proxy_change_url),
+                        len(cfg.targets),
+                        had_empty_or_waf=had_waf,
+                    )
                     has_proxy = bool(cfg.proxy_string.strip() or cfg.proxies_text.strip() or cfg.proxy_change_url.strip())
                     min_wait = 5 if has_proxy else 15
-                    self.stop_event.wait(max(min_wait, cfg.interval_sec))
+                    self.stop_event.wait(max(min_wait, cfg.interval_sec, base_pause))
         finally:
             self.is_running = False
             self.root.after(0, lambda: self.btn_start.configure(state="normal"))
             self.root.after(0, lambda: self.btn_stop.configure(state="disabled"))
             self.status_queue.put(("● ГОТОВ К РАБОТЕ", "#22c55e", "#064e3b"))
 
+    def _render_rank_status(self, message: str, *, color: str = "#facc15", hint: str = "") -> None:
+        for child in self.rank_scroll.winfo_children():
+            child.destroy()
+        card = ctk.CTkFrame(self.rank_scroll, fg_color="#1e293b", corner_radius=8)
+        card.pack(fill="x", padx=8, pady=12)
+        ctk.CTkLabel(
+            card,
+            text=message,
+            font=ctk.CTkFont(size=13, weight="bold"),
+            text_color=color,
+            anchor="w",
+            justify="left",
+            wraplength=680,
+        ).pack(anchor="w", padx=14, pady=(12, 4))
+        if hint:
+            ctk.CTkLabel(
+                card,
+                text=hint,
+                font=ctk.CTkFont(size=12),
+                text_color="#cbd5e1",
+                anchor="w",
+                justify="left",
+                wraplength=680,
+            ).pack(anchor="w", padx=14, pady=(0, 12))
+
     def _run_rank_check(self) -> None:
         cfg = self._save_ui_to_config()
         pairs: List[tuple[str, str]] = []
         for line in cfg.rank_pairs:
-            if ":" in line:
-                left, right = line.split(":", 1)
-                pairs.append((left.strip(), right.strip()))
+            parsed = _split_rank_pair_line(line)
+            if parsed is not None:
+                pairs.append(parsed)
         if not pairs:
-            self._log("[!] Укажите пары вида `SKU : запрос`.")
+            msg = "[!] Укажите пары вида `SKU : запрос` или `SKU запрос` (например: `5132192646 Настенный светильник`)."
+            self._log(msg)
+            self._render_rank_status(msg, color="#ef4444")
             return
         self.btn_rank_check.configure(state="disabled")
+        self._render_rank_status(f"⏳ Поиск позиций Ozon по {len(pairs)} запросам...", color="#facc15")
         sort_mode = self.opt_rank_sort.get()
 
         def worker() -> None:
@@ -1197,9 +1406,42 @@ class OzonGUIApp:
                     tracker = OzonRankTracker(c, db_path=str(_get_base_dir() / "storage" / "ozon_prices.db"))
                     res = tracker.check_batch(pairs, max_pages=cfg.rank_pages, sort=sort_mode)
                 self.rank_results = res
-                self.root.after(0, lambda: self._render_rank_results(res))
+                if res and all(r.total_scanned == 0 for r in res):
+                    sf = c.transport.storefront_base_url or "https://www.ozon.ru"
+                    self.root.after(
+                        0,
+                        lambda host=sf: self._render_rank_status(
+                            "⚠️ Поиск Ozon вернул 0 товаров (0 карточек на странице)",
+                            color="#f59e0b",
+                            hint=(
+                                f"Активный домен витрины: {host}. Возможен региональный редирект, блокировка сессии или устаревшие cookies.\n"
+                                "Нажмите «🍪 Захватить Cookies (Chrome/Edge)» во вкладке «Прокси и Сессия» и проверьте Ping."
+                            ),
+                        ),
+                    )
+                else:
+                    self.root.after(0, lambda r=res: self._render_rank_results(r))
+            except OzonAntiBotError as exc:
+                err_txt = str(exc)
+                self._log(f"[Rank Anti-Bot] {err_txt}")
+                self.root.after(
+                    0,
+                    lambda msg=err_txt: self._render_rank_status(
+                        "❌ Защита Ozon Anti-Bot заблокировала поиск позиций",
+                        color="#f59e0b",
+                        hint=f"{msg}\n\n💡 Откройте вкладку «🌐 Прокси и Сессия» и нажмите «🍪 Захватить Cookies (Chrome/Edge)» или подключите RU 4G прокси.",
+                    ),
+                )
             except Exception as exc:
-                self._log(f"[Ошибка Rank] {exc}")
+                err_txt = str(exc)
+                self._log(f"[Ошибка Rank] {err_txt}")
+                self.root.after(
+                    0,
+                    lambda msg=err_txt: self._render_rank_status(
+                        f"❌ Ошибка проверки позиций: {msg}",
+                        color="#ef4444",
+                    ),
+                )
             finally:
                 self.root.after(0, lambda: self.btn_rank_check.configure(state="normal"))
 
@@ -1345,8 +1587,9 @@ class OzonGUIApp:
                 self.last_review_summary = summary
                 self.root.after(0, lambda: self._render_review_summary(summary))
             except Exception as exc:
-                self._log(f"[Ошибка Smart Review] {exc}")
-                self.root.after(0, lambda: self.lbl_review_kpi.configure(text=f"❌ Ошибка: {exc}"))
+                err_txt = str(exc)
+                self._log(f"[Ошибка Smart Review] {err_txt}")
+                self.root.after(0, lambda msg=err_txt: self.lbl_review_kpi.configure(text=f"❌ Ошибка: {msg}"))
             finally:
                 self.root.after(0, lambda: self.btn_review_run.configure(state="normal"))
 
@@ -1531,7 +1774,7 @@ class OzonGUIApp:
     def _test_proxy_connectivity(self) -> None:
         cfg = self._save_ui_to_config()
         try:
-            resolve_gui_proxy_context(cfg.proxy_string, cfg.proxies_text, cfg.proxy_change_url)
+            ctx = resolve_gui_proxy_context(cfg.proxy_string, cfg.proxies_text, cfg.proxy_change_url)
         except ValueError as exc:
             msg, color = classify_proxy_error(error=str(exc))
             self.lbl_proxy_status.configure(text=msg, text_color=color)
@@ -1550,44 +1793,129 @@ class OzonGUIApp:
                         if res.get("pool_total")
                         else ""
                     )
-                    msg = f"✅ OK • {res['latency_ms']} мс ({res.get('tls', 'http')}{pool_info}, {res.get('bytes', 0)} байт)"
+                    imp_info = f"/{res['impersonate']}" if res.get("impersonate") else ""
+                    sf_val = str(res.get("storefront") or "").replace("https://", "").strip("/")
+                    sf_info = f" • {sf_val}" if sf_val and "www.ozon.ru" not in sf_val else ""
+                    msg = f"✅ OK • {res['latency_ms']} мс ({res.get('tls', 'http')}{imp_info}{pool_info}{sf_info}, {res.get('bytes', 0)} байт)"
                     color = "#22c55e"
                 else:
                     msg, color = classify_proxy_error(
                         status_code=int(res.get("status_code") or 0),
                         blocked=bool(res.get("blocked")),
                         error=res.get("error"),
+                        has_proxy=bool(ctx["has_proxy"]),
+                        has_cookies=bool(res.get("has_cookies")),
+                        antibot_type=str(res.get("antibot_type") or ""),
                     )
                     if res.get("tls"):
-                        msg = f"{msg} • {res['tls']}"
+                        imp_tag = f"/{res['impersonate']}" if res.get("impersonate") else ""
+                        msg = f"{msg} • {res['tls']}{imp_tag}"
             except Exception as exc:
-                msg, color = classify_proxy_error(error=str(exc))
-            self.root.after(0, lambda: self.lbl_proxy_status.configure(text=msg, text_color=color))
+                msg, color = classify_proxy_error(error=str(exc), has_proxy=bool(ctx["has_proxy"]))
+            self._log(f"[Ping] {msg}")
+            self.root.after(0, lambda t=msg, c=color: self.lbl_proxy_status.configure(text=t, text_color=c))
 
         threading.Thread(target=run_check, daemon=True).start()
 
     def _capture_cookies_browser(self) -> None:
         cfg = self._save_ui_to_config()
-        if not is_browser_available():
-            self._log('[!] Установите браузерный extra: uv add "ozon-sdk-pro[browser]"')
-            self.lbl_proxy_status.configure(text="❌ Требуется [browser] extra", text_color="#ef4444")
+        try:
+            ctx = resolve_gui_proxy_context(cfg.proxy_string, cfg.proxies_text, cfg.proxy_change_url)
+        except ValueError as exc:
+            msg, color = classify_proxy_error(error=str(exc))
+            self.lbl_proxy_status.configure(text=msg, text_color=color)
+            self._log(f"[Browser] {msg}")
             return
-        self.lbl_proxy_status.configure(text="⏳ Открываю Chrome для сессии...", text_color="#facc15")
+
+        if not is_session_capture_available():
+            self._log('[!] Не найден браузер Chrome/Edge или [browser] extra (`uv add "ozon-sdk-pro[browser]"`).')
+            self.lbl_proxy_status.configure(text="❌ Установите Chrome/Edge или [browser] extra", text_color="#ef4444")
+            return
+
+        target_proxy = ctx["proxy"]
+        if not target_proxy and ctx["proxies"]:
+            target_proxy = str(ctx["proxies"][0]).split("|", 1)[0].strip()
+
+        self.lbl_proxy_status.configure(
+            text="⏳ Открываю Chrome/Edge... Пройдите проверку (если есть) и дождитесь загрузки Ozon",
+            text_color="#facc15",
+        )
+        self._log("[Browser] Запущен захват сессии Ozon (Chrome/Edge)...")
 
         def worker() -> None:
             try:
-                cookie_str = harvest_ozon_cookies(headless=False, proxy=cfg.proxy_string or None)
+                session = harvest_ozon_session(
+                    headless=False,
+                    proxy=target_proxy,
+                    wait_seconds=90,
+                    allow_cdp_fallback=True,
+                )
+                cookie_str = str(session.get("cookies") or "")
+                ua = str(session.get("user_agent") or "")
+                imp = str(session.get("impersonate") or "")
+                base_url = str(session.get("base_url") or "")
+                backend = str(session.get("backend") or "browser")
+
+                if not cookie_str:
+                    raise OzonAntiBotError("Cookies не получены — страница Ozon не успела загрузиться или окно было закрыто.")
+
+                fp_bundle: Dict[str, Any] = {}
+                if imp:
+                    fp_bundle["impersonate"] = imp
+                if base_url:
+                    fp_bundle["base_url"] = base_url
+
+                save_own_cookies_bundle(
+                    _get_base_dir() / "storage" / "own_cookies.json",
+                    cookies=cookie_str,
+                    user_agent=ua,
+                    fingerprint=fp_bundle or None,
+                )
+
                 def _apply() -> None:
                     self.entry_cookies.delete(0, "end")
                     self.entry_cookies.insert(0, cookie_str)
+                    if ua:
+                        self.entry_ua.delete(0, "end")
+                        self.entry_ua.insert(0, ua)
+                    self._save_ui_to_config()
+                    host_note = f", {base_url.replace('https://', '')}" if base_url else ""
                     self.lbl_proxy_status.configure(
-                        text=f"✅ Получено cookies ({len(cookie_str)} байт)", text_color="#22c55e"
+                        text=f"✅ Cookies получены ({session.get('count', 0)} шт.{host_note} • {backend}) — жмите Ping",
+                        text_color="#22c55e",
                     )
+
+                self._log(
+                    f"[Browser] Захвачено cookies ({session.get('count', 0)} шт., {len(cookie_str)} байт, "
+                    f"{backend}, витрина={base_url or 'ozon.ru'}, TLS={imp or 'auto'}) -> storage/own_cookies.json"
+                )
                 self.root.after(0, _apply)
             except Exception as exc:
-                self.root.after(0, lambda: self.lbl_proxy_status.configure(text=f"❌ {exc}", text_color="#ef4444"))
+                err_txt = str(exc)
+                self._log(f"[Browser Error] {err_txt}")
+                short_err = err_txt if len(err_txt) <= 120 else err_txt[:117] + "..."
+                self.root.after(
+                    0,
+                    lambda t=short_err: self.lbl_proxy_status.configure(text=f"❌ {t}", text_color="#ef4444"),
+                )
 
         threading.Thread(target=worker, daemon=True).start()
+
+    def _clear_session_credentials(self) -> None:
+        self.entry_cookies.delete(0, "end")
+        self.entry_ua.delete(0, "end")
+        own_path = _get_base_dir() / "storage" / "own_cookies.json"
+        try:
+            if own_path.exists():
+                own_path.unlink()
+        except Exception:
+            pass
+        self._save_ui_to_config()
+        self.lbl_proxy_status.configure(
+            text="🧹 Cookies и User-Agent очищены",
+            text_color="#94a3b8",
+        )
+        self._log("[Session] Cookies, User-Agent и own_cookies.json очищены.")
 
     def _test_telegram(self) -> None:
         cfg = self._save_ui_to_config()

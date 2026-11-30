@@ -6,13 +6,13 @@
   <b>Универсальный комплекс Ozon: Sync/Async SDK + Интерактивный Telegram-бот (`OzonTelegramBot`) + Автономный Windows .exe GUI + Composer API v2 + ИНН продавца + Ozon Карта + Трекер позиций + Умные отзывы + Бесплатный/Платный AI (`g4f` / Ollama / OpenAI / DeepSeek / OpenRouter) + 14 команд CLI + 9 инструментов MCP</b>
 </p>
 
-[![Релиз](https://img.shields.io/badge/релиз-v1.3.2-005BFF.svg?style=flat&logo=github)](https://github.com/eminsk/ozon_parser/releases/tag/v1.3.2)
+[![Релиз](https://img.shields.io/badge/релиз-v1.3.3-005BFF.svg?style=flat&logo=github)](https://github.com/eminsk/ozon_parser/releases/tag/v1.3.3)
 [![Документация](https://img.shields.io/badge/документация-RU_%2F_EN-0284c7.svg?style=flat)](https://eminsk.github.io/ozon-sdk-pro.html)
 [![Бесплатный тест прокси 3 часа](https://img.shields.io/badge/Прокси_без_VPN-Тест_3_часа_бесплатно-00C853?style=flat&logo=cloudflare&logoColor=white)](https://mobileproxy.rent/user.html?free&p=279117)
 [![PyPI](https://img.shields.io/pypi/v/ozon-sdk-pro.svg?style=flat&logo=pypi&color=005BFF)](https://pypi.org/project/ozon-sdk-pro/)
 [![Python](https://img.shields.io/badge/python-3.8%20--%203.16+%20%7C%20PyPy%20%7C%20No--GIL-3776AB.svg?style=flat&logo=python&logoColor=white)](https://www.python.org/)
 [![uv](https://img.shields.io/badge/uv-package%20manager-DE5FE9.svg?style=flat)](https://github.com/astral-sh/uv)
-[![Тесты](https://img.shields.io/badge/pytest-48%20passed%20%C3%97%2018%20runtimes-2ea44f.svg?style=flat&logo=pytest&logoColor=white)](https://github.com/eminsk/ozon_parser/tree/main/tests)
+[![Тесты](https://img.shields.io/badge/pytest-52%20passed%20%C3%97%2018%20runtimes-2ea44f.svg?style=flat&logo=pytest&logoColor=white)](https://github.com/eminsk/ozon_parser/tree/main/tests)
 [![Desktop GUI](https://img.shields.io/badge/Desktop%20GUI-Windows%20.exe%20%7C%207%20Вкладок%20%7C%20CustomTkinter-005BFF.svg?style=flat)](https://github.com/eminsk/ozon_parser#desktop-gui)
 [![MCP](https://img.shields.io/badge/MCP-9%20инструментов%20JSON--RPC%202.0-00C853.svg?style=flat)](https://github.com/eminsk/ozon_parser#mcp-server-for-ai-agents)
 [![Telegram Канал](https://img.shields.io/badge/Telegram_Канал-@avito__sdk__pro-26A5E4?style=flat&logo=telegram&logoColor=white)](https://t.me/avito_sdk_pro)
@@ -282,7 +282,7 @@ uv run python run_telegram_bot.py
 uv run --with pytest pytest -v
 ```
 
-**43 теста** пройдены на **Linux, Windows и macOS** (CPython 3.8–3.16, Free-Threaded 3.13t–3.16t, PyPy 3.8–3.12), включая `ProxyPool` (6 форматов, failover), ротацию TLS/сессий, SQLite Windows cleanup, `AsyncOzonClient`, команды `OzonTelegramBot` (`/proxies`, `/tg_proxy`), CLI и MCP.
+**52 теста** пройдены на **Linux, Windows и macOS** (CPython 3.8–3.16, Free-Threaded 3.13t–3.16t, PyPy 3.8–3.12), включая `ProxyPool` (6 форматов, failover), ротацию TLS/сессий (`Safari iOS` / `Chrome`), авто-редирект доменов (`ozon.ru` -> `ozon.by`), `own_cookies.json` и `[browser]` захват сессии, SQLite Windows cleanup, `AsyncOzonClient`, команды `OzonTelegramBot` (`/proxies`, `/tg_proxy`), CLI и MCP.
 
 ---
 

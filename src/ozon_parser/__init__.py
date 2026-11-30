@@ -17,7 +17,7 @@ Supports CPython 3.8-3.16, PyPy 3.8-3.12, and Free-Threaded No-GIL (3.13t-3.16t)
 
 from __future__ import annotations
 
-__version__ = "1.3.2"
+__version__ = "1.3.3"
 
 from ozon_parser.ai import (
     AI_PROVIDER_PRESETS,
@@ -85,13 +85,26 @@ from ozon_parser.models import (
     PriceRecord,
     SellerInfo,
 )
+from ozon_parser.cookies import (
+    build_sec_ch_ua_headers,
+    extract_cookies_bundle,
+    format_cookie_header,
+    infer_impersonate_from_ua,
+    load_own_cookies_bundle,
+    parse_cookie_header,
+    save_own_cookies_bundle,
+)
+from ozon_parser.mobileproxy import MobileProxySpace
 from ozon_parser.proxy_pool import (
     DEFAULT_IMPERSONATE_POOL,
+    SAFARI_IOS_PROFILES,
     ProxyPool,
     ProxySlot,
     has_masked_proxy_password,
+    is_safari_impersonate,
     normalize_proxy_url,
     parse_proxy_list,
+    pick_safari_ios_impersonate,
 )
 from ozon_parser.rank import OzonRankTracker, RankResult
 from ozon_parser.reviews import SmartOzonReviewAnalyzer
@@ -121,6 +134,7 @@ __all__ = [
     "FREE_G4F_CANDIDATES",
     "MOBILEPROXY_FREE_TRIAL_URL",
     "MOBILEPROXY_REFERRAL_URL",
+    "MobileProxySpace",
     "OzonAntiBotError",
     "OzonClient",
     "OzonConfig",
@@ -141,29 +155,38 @@ __all__ = [
     "ProxySlot",
     "REVIEW_SORT_OPTIONS",
     "RankResult",
+    "SAFARI_IOS_PROFILES",
     "SORT_OPTIONS",
     "SellerInfo",
     "SmartOzonReviewAnalyzer",
     "TelegramNotifier",
+    "build_sec_ch_ua_headers",
     "category_api_url",
     "classify_target",
+    "extract_cookies_bundle",
     "extract_inn",
     "extract_seller_id",
     "extract_sku",
     "fetch_g4f_provider_models",
     "filter_products",
     "find_ai_provider",
+    "format_cookie_header",
     "generate_completion",
     "get_g4f_version",
     "has_masked_proxy_password",
+    "infer_impersonate_from_ua",
     "is_g4f_available",
+    "is_safari_impersonate",
     "list_ai_providers",
     "list_g4f_providers",
+    "load_own_cookies_bundle",
     "mask_proxy_url",
     "normalize_proxy_url",
     "normalize_tg_proxy",
+    "parse_cookie_header",
     "parse_price_number",
     "parse_proxy_list",
+    "pick_safari_ios_impersonate",
     "product_api_url",
     "product_page_url",
     "quick_scan_ai_providers",
@@ -173,6 +196,7 @@ __all__ = [
     "resolve_proxy_change_url",
     "reviews_api_url",
     "reviews_to_excel",
+    "save_own_cookies_bundle",
     "search_api_url",
     "seller_catalog_api_url",
     "seller_modal_api_url",
